@@ -548,9 +548,9 @@ function screen(name) {
     check(lres.status === 'success' && lrun.output.some((o) => o.data === 'Logged in as alice'), 'run on the Default profile typed the recorded username + password and logged in');
     check(lrun.log.some((l) => /typed while recording/.test(l.msg)) && !JSON.stringify(lrun.log).includes('s3cret!'), 'run log says the recorded login was used, without showing it');
     // ---------------------------------------------------- build a flow by hand with the step tools (nothing recorded)
-    await ui.fill('.address input', `${base}/orders.html?page=1`);
+    await ui.fill('.address input', `${base}/orders.html?page=1&by=hand`);
     await ui.press('.address input', 'Enter');
-    const op = await tabPage(/orders\.html\?page=1/);
+    const op = await tabPage(/orders\.html\?page=1&by=hand/);
     await op.waitForSelector('#who:not(:empty)');
     if (!(await ui.isVisible('.panel button[title="Clear"]'))) await ui.click('.railbtn[data-tip="Recorder"]');
     ui.once('dialog', (d) => d.accept());
