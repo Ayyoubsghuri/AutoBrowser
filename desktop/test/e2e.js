@@ -160,7 +160,7 @@ function screen(name) {
 
     await ui.click('.railbtn[data-tip="Saved flows"]');
     await ui.click('.card:has-text("Export orders")');
-    await ui.waitForSelector('text=Export as plugin');
+    await ui.waitForSelector('button[aria-label="Export as plugin"]');
     await sleep(400);
     screen('07-flow-detail');
 
