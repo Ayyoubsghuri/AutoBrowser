@@ -540,6 +540,11 @@ handle('engine:install-firefox', async () => {
 handle('tabs:show-firefox', (id) => { const t = tabs.get(id ?? activeTabId); if (t && t.view.external) t.view.webContents.focus(); });
 handle('runner:stop', (runId) => runner.stop(runId));
 handle('runner:resume', (runId, action) => runner.resume(runId, action));
+handle('runner:test-step', async ({ step, profileId = null, row = null } = {}) => {
+  const t = tabs.get(activeTabId);
+  if (!t || !t.url) return { ok: false, error: 'Open the page first (the step runs on the current tab)' };
+  return runner.testStep({ tab: t, step, profileId: profileId ?? t.profileId, row });
+});
 handle('shell:open', (url) => { if (/^https?:/.test(url)) shell.openExternal(url); });
 handle('file:pick', async ({ multiple = true } = {}) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', ...(multiple ? ['multiSelections'] : [])] });
@@ -628,7 +633,6 @@ app.whenReady().then(async () => {
     api,
     emit: sendUI,
     speed: () => Number(settings.human_speed) || 1,
-    privacy: () => settings.privacy_mode !== false,
     expectDownload,
     downloadsDir: () => app.getPath('downloads'),
     documentsDir: () => app.getPath('documents'),

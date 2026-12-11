@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, FileSpreadsheet, FileText, Lock, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ChevronLeft, FileSpreadsheet, FileText, Plus, Trash2, Upload, X } from 'lucide-react';
 import { del, fileToBase64, get, patch, post } from '@/lib/api';
 import { bridge } from '@/lib/bridge';
 import type { Dataset, PdfRule } from '@/lib/types';
@@ -44,28 +44,12 @@ export async function uploadFiles(files: File[], extra: Record<string, unknown> 
 
 function PdfRules({ ds, onChange, ctx }: { ds: Dataset; onChange: (d: Dataset) => void; ctx: AppCtx }) {
   const [rules, setRules] = useState<PdfRule[]>(ds.rules);
-  const [want, setWant] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const privateMode = ctx.settings?.privacy_mode !== false;
+
+
   useEffect(() => setRules(ds.rules), [ds.rules]);
 
   const save = async (r: PdfRule[]) => {
     try { onChange(await patch<Dataset>(`/datasets/${ds.id}`, { rules: r })); ctx.toast('Fields updated'); } catch (e: any) { ctx.toast(e.message, true); }
-  };
-  const fields = () => want.split(',').map((s) => s.trim()).filter(Boolean);
-  const suggest = async () => {
-    setBusy('suggest');
-    try {
-      const res = await post<{ rules: PdfRule[]; notes: string }>(`/datasets/${ds.id}/suggest-rules`, { fields: fields() });
-      const merged = [...rules.filter((r) => !res.rules.some((x) => x.name === r.name)), ...res.rules];
-      setRules(merged); await save(merged);
-      if (res.notes) ctx.toast(res.notes);
-    } catch (e: any) { ctx.toast(e.message, true); } finally { setBusy(null); }
-  };
-  const aiExtract = async () => {
-    setBusy('extract');
-    try { onChange(await post<Dataset>(`/datasets/${ds.id}/ai-extract`, { fields: fields() })); ctx.toast('Extracted'); }
-    catch (e: any) { ctx.toast(e.message, true); } finally { setBusy(null); }
   };
   const set = (i: number, p: Partial<PdfRule>) => setRules((cur) => cur.map((r, j) => (j === i ? { ...r, ...p } : r)));
 
@@ -81,14 +65,14 @@ function PdfRules({ ds, onChange, ctx }: { ds: Dataset; onChange: (d: Dataset) =
           <input className="input small" style={{ width: 110 }} value={r.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="column" />
           <select className="select small" style={{ width: 110 }} value={r.kind} onChange={(e) => set(i, { kind: e.target.value as PdfRule['kind'] })}>
             <option value="form_field">Form field</option><option value="after_label">After label</option><option value="regex">Regex</option>
-            {r.kind === 'value' && <option value="value">AI values</option>}
+            {r.kind === 'value' && <option value="value">Fixed values</option>}
           </select>
           {r.kind === 'form_field' ? (
             <select className="select small grow" value={r.pattern || ''} onChange={(e) => set(i, { pattern: e.target.value })}>
               <option value="">choose…</option>
               {[...new Set(ds.files.flatMap((f) => f.form_fields))].map((f) => <option key={f}>{f}</option>)}
             </select>
-          ) : r.kind === 'value' ? <span className="small muted grow">filled by AI</span> : (
+          ) : r.kind === 'value' ? <span className="small muted grow">fixed values</span> : (
             <input className="input small grow mono" value={r.pattern || ''} onChange={(e) => set(i, { pattern: e.target.value })} placeholder={r.kind === 'regex' ? 'No\\.?\\s*(\\d+)' : 'File number'} />
           )}
           <button className="iconbtn" style={{ width: 26, height: 26 }} aria-label="Remove field" onClick={() => setRules((cur) => cur.filter((_, j) => j !== i))}><X size={13} /></button>
@@ -97,20 +81,6 @@ function PdfRules({ ds, onChange, ctx }: { ds: Dataset; onChange: (d: Dataset) =
       <div className="row">
         <button className="btn sm" onClick={() => setRules((cur) => [...cur, { name: `field_${cur.length + 1}`, kind: 'after_label', pattern: '' }])}><Plus size={13} /> Field</button>
         <button className="btn sm primary" onClick={() => save(rules)}>Apply</button>
-      </div>
-      <div className="section" style={{ margin: '4px 0 0' }}>Let the AI help</div>
-      <input className="input small" value={want} onChange={(e) => setWant(e.target.value)} placeholder="Fields you need, e.g. applicant, file number, date" />
-      <div className="row wrap">
-        <button className="btn sm" disabled={!!busy} onClick={suggest}><Sparkles size={13} />{busy === 'suggest' ? 'Thinking…' : 'Suggest rules'}</button>
-        <button className="btn sm" disabled={!!busy || privateMode} onClick={aiExtract} title={privateMode ? 'Needs private mode off or a local model' : ''}>
-          {busy === 'extract' ? 'Reading…' : 'AI reads each PDF'}
-        </button>
-      </div>
-      <div className="small muted row" style={{ alignItems: 'flex-start' }}>
-        <Lock size={12} style={{ flex: 'none', marginTop: 2 }} />
-        {privateMode
-          ? 'Private mode: “Suggest rules” only shows the AI the labels shared by all your PDFs (values are masked). “AI reads each PDF” needs a local model or private mode off.'
-          : 'Private mode is off: “AI reads each PDF” sends the full text of every PDF to the AI.'}
       </div>
     </div>
   );

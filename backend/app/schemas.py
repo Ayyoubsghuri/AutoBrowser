@@ -25,7 +25,9 @@ StepType = Literal[
     "login",         # composite: fill username/password(/totp) for current account
     "loop",          # repeat child steps: over table rows, or until a selector disappears (pagination)
     "if",            # run child steps when a selector exists / text matches
-    "ai",            # resolve at run time with the AI agent (needs API key)
+    "hover",         # move the mouse over an element (menus that open on hover)
+    "back",          # browser Back
+    "flow",          # run another saved flow here (value = flow id): flows as building blocks
     "upload",        # put file(s) into a file field: value = path(s) separated by ';' (or {{row.file_path}})
     "download",      # click target, save the file it downloads as `value` (file name template)
     "tab",           # value 'close': close the current (pop-up) tab and go back; 'back': switch back
@@ -60,8 +62,7 @@ class Step(BaseModel):
     value: Optional[str] = None
     key: Optional[str] = None
     ms: Optional[int] = None
-    tip: Optional[str] = Field(default=None, description="User hint for the AI. Empty = do exactly what was recorded.")
-    instruction: Optional[str] = Field(default=None, description="For ai steps: natural language goal.")
+    tip: Optional[str] = Field(default=None, description="Your own note about this step.")
     name: Optional[str] = Field(default=None, description="Variable / output name for extract steps.")
     optional: bool = False
     # control flow
@@ -181,13 +182,6 @@ class CredentialPatch(BaseModel):
     extra: Optional[dict[str, str]] = None
 
 
-class CompileIn(BaseModel):
-    goal: Optional[str] = Field(default=None, description="Why the user recorded this / what they want done.")
-    output_kind: Optional[Literal["data", "action", "both"]] = None
-    output_fields: Optional[list[str]] = None
-    feedback: Optional[str] = Field(default=None, description="Changes to apply to the previous AI build.")
-
-
 class RunIn(BaseModel):
     flow_id: Optional[str] = None
     profile_id: Optional[str] = None
@@ -203,49 +197,6 @@ class RunPatch(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    provider: Optional[Literal["anthropic", "openai", "nvidia"]] = None
-    anthropic_api_key: Optional[str] = None
-    openai_api_key: Optional[str] = None
-    nvidia_api_key: Optional[str] = None
-    model: Optional[str] = None            # model for the active (or given) provider
-    anthropic_model: Optional[str] = None
-    openai_model: Optional[str] = None
-    nvidia_model: Optional[str] = None
-    openai_base_url: Optional[str] = None  # optional: any OpenAI-compatible server
     human_speed: Optional[float] = None    # 0.5 = faster, 2 = slower
     stealth: Optional[bool] = None
-    privacy_mode: Optional[bool] = None    # AI reads page code, never page data
     default_engine: Optional[Literal["chromium", "firefox"]] = None  # for tabs without an account
-
-
-class ElementInfo(BaseModel):
-    index: int
-    tag: str
-    text: Optional[str] = None
-    role: Optional[str] = None
-    label: Optional[str] = None
-    placeholder: Optional[str] = None
-    href: Optional[str] = None
-    type: Optional[str] = None
-    value: Optional[str] = None
-
-
-class PageSnapshot(BaseModel):
-    url: str
-    title: str = ""
-    elements: list[ElementInfo] = Field(default_factory=list)
-    text_excerpt: str = ""
-    screenshot_b64: Optional[str] = None  # jpeg
-
-
-class ActRequest(BaseModel):
-    instruction: str
-    snapshot: PageSnapshot
-    history: list[str] = Field(default_factory=list)
-    variables: dict[str, Any] = Field(default_factory=dict)
-
-
-class LocateRequest(BaseModel):
-    description: str
-    recorded: Optional[dict[str, Any]] = None
-    snapshot: PageSnapshot

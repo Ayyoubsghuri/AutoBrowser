@@ -7,11 +7,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import config, db
-from .routers import ai_routes, data, flows, profiles, runs, secrets
+from . import settings_store
+from .routers import data, flows, profiles, runs, secrets, settings
 
 
 def create_app() -> FastAPI:
     db.connect()
+    settings_store.forget_obsolete()  # no AI anymore: drop stored API keys / AI settings
     app = FastAPI(title="AutoBrowser API", version="0.5.0")
 
     # The UI is served from app:// (packaged) or localhost:3000 (dev).
@@ -36,7 +38,7 @@ def create_app() -> FastAPI:
     def health():
         return {"ok": True}
 
-    for r in (profiles.router, flows.router, runs.router, ai_routes.router, data.router, secrets.router):
+    for r in (profiles.router, flows.router, runs.router, settings.router, data.router, secrets.router):
         app.include_router(r)
     return app
 

@@ -7,13 +7,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-import anthropic
-import openai
-
-from .. import ai, data_rows, datasets, db, settings_store
+from .. import data_rows, datasets, db
 from ..config import DATA_DIR
-from pydantic import BaseModel
-
 from ..schemas import DatasetPatch, DatasetUpload
 
 router = APIRouter(tags=["data"])
@@ -146,65 +141,3 @@ def delete_dataset(did: str):
         c.execute("DELETE FROM datasets WHERE id=?", (did,))
     shutil.rmtree(FILES / did, ignore_errors=True)
     return {"ok": True}
-
-
-class FieldsIn(BaseModel):
-    fields: list[str] = []
-
-
-def _ai(fn, *a):
-    try:
-        return fn(*a)
-    except ai.AIUnavailable as e:
-        raise HTTPException(400, str(e))
-    except (anthropic.AuthenticationError, openai.AuthenticationError):
-        raise HTTPException(401, "The AI API key is invalid.")
-    except (anthropic.APIConnectionError, openai.APIConnectionError):
-        raise HTTPException(503, "Could not reach the AI provider.")
-    except (anthropic.APIStatusError, openai.APIStatusError) as e:
-        raise HTTPException(502, f"AI provider error: {e.message}")
-
-
-def _pdf(did: str) -> dict:
-    try:
-        d = data_rows.get_dataset(did)
-    except LookupError as e:
-        raise HTTPException(404, str(e))
-    if d["kind"] != "pdf":
-        raise HTTPException(400, "not a PDF data source")
-    return d
-
-
-@router.post("/datasets/{did}/suggest-rules")
-def suggest_rules(did: str, body: FieldsIn):
-    """AI proposes extraction rules; in private mode it only sees the PDFs' shared labels."""
-    d = _pdf(did)
-    files = d["meta"].get("files", [])
-    if settings_store.get_privacy() and not ai.is_local_provider() and len(files) < 2:
-        raise HTTPException(400, "Private mode: add at least 2 PDFs of the same kind, so the AI can tell the form's labels from the data.")
-    res = _ai(ai.suggest_pdf_rules, files, body.fields)
-    return {"rules": res.get("rules", []), "notes": res.get("notes", ""),
-            "private": settings_store.get_privacy() and not ai.is_local_provider()}
-
-
-@router.post("/datasets/{did}/ai-extract")
-def ai_extract(did: str, body: FieldsIn):
-    """AI reads each PDF and fills the fields. Sends full text, so it is blocked in
-    private mode unless the AI runs on this computer."""
-    d = _pdf(did)
-    if settings_store.get_privacy() and not ai.is_local_provider():
-        raise HTTPException(403, "Private mode is on: reading whole PDFs needs a local model (Settings → AI → OpenAI with a localhost server), or use extraction rules.")
-    fields = [f for f in body.fields if f.strip()]
-    if not fields:
-        raise HTTPException(400, "list the fields to extract")
-    meta = d["meta"]
-    values: dict[str, dict[str, str]] = {k: {} for k in fields}
-    for f in meta.get("files", []):
-        got = _ai(ai.extract_pdf_values, f, fields)
-        for k in fields:
-            values[k][f["name"]] = str(got.get(k, ""))
-    rules = [r for r in meta.get("rules", []) if r.get("name") not in fields]
-    rules += [{"name": k, "kind": "value", "values": values[k]} for k in fields]
-    meta["rules"] = rules
-    columns, rows = datasets.pdf_table(meta.get("files", []), rules)
-    return _public(_save(did, d["name"], "pdf", columns, rows, meta, new=False))

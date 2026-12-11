@@ -28,6 +28,7 @@ export interface Bridge {
     run(o: { flow: unknown; profileIds: (string | null)[]; mode: RunMode; parallel?: boolean; rows?: number[] }): Promise<{ runId: string; status: string }[]>;
     stop(runId?: string): Promise<void>;
     resume(runId: string, action: 'continue' | 'skip' | 'stop'): Promise<boolean>;
+    testStep(o: { step: unknown; profileId?: string | null; row?: Record<string, unknown> | null }): Promise<{ ok: boolean; error?: string; logs: { level: string; msg: string }[] }>;
   };
   openExternal(url: string): Promise<void>;
   saveFile(o: { name: string; content: string; base64?: boolean; defaultPath?: string | null }): Promise<string | null>;
@@ -75,7 +76,7 @@ function mockBridge(): Bridge {
       stop: async () => fire('rec:state', { recording: false }),
       setMode: async (mode) => fire('rec:state', { recording: true, mode }),
     },
-    runner: { run: async () => [], stop: noop, resume: async () => false },
+    runner: { run: async () => [], stop: noop, resume: async () => false, testStep: async () => ({ ok: false, error: 'desktop only', logs: [] }) },
     openExternal: async (u) => { window.open(u, '_blank'); },
     pickFiles: async () => [],
     saveFile: async ({ name, content, base64 }) => {

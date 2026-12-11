@@ -1,6 +1,6 @@
 // End-to-end test: launches the real app, records a login + table extraction on a
 // local demo shop, then replays it (exact mode) and runs a hand-written
-// "compiled" flow (login + pagination loop) for a saved account.
+// hand-built flow (login + "on every page" loop) for a saved account.
 //
 //   xvfb-run -a node test/e2e.js        (Linux CI)
 //   node test/e2e.js                    (Windows/macOS)
@@ -109,11 +109,6 @@ function screen(name) {
     const table = steps.find((s) => s.type === 'extract_table');
     check(table && table.target.columns.join() === 'Order,Customer,Total' && table.target.sample.length === 3, 'table picked with headers + sample');
     check(!steps.some((s) => s.type === 'goto' && /orders/.test(s.url)), 'navigations caused by clicks are not separate steps');
-    const outline = table && table.page_outline || '';
-    if (process.env.AB_DEBUG) console.log('OUTLINE>>>\n' + outline + '\n<<<');
-    check(outline.includes('<table#orders>') && outline.includes('"Customer"') && outline.includes('more <tr>'), 'page code outline captured (structure + headers, repeated rows collapsed)');
-    const REAL = /Customer \d|#100\d|\$(7\.50|15\.00|22\.50|30\.00)|alice/;
-    check(!REAL.test(outline) && outline.includes('"Xxxxxxxx 9"') && outline.includes('"$99.99"'), 'page outline masks every data value by shape');
 
     // ---------------------------------------------------- account + saved flow (via backend API)
     const ids = await ui.evaluate(async ({ steps, base }) => {
@@ -122,20 +117,16 @@ function screen(name) {
       const prof = await call('POST', '/profiles', { name: 'Alice', color: '#1fa463' });
       await call('POST', '/credentials', { profile_id: prof.id, site: '127.0.0.1', username: 'alice@shop.test', password: 's3cret!' });
       const flow = await call('POST', '/flows', { name: 'Export orders', start_url: `${base}/login.html`, steps: steps.filter((s) => !(s.type === 'click' && /next/i.test(s.target?.text || ''))) });
-      const compiled = {
-        summary: 'Login then export every page', variables: [], warnings: [],
-        steps: [
-          { id: 'g', type: 'goto', url: `${base}/login.html` },
-          { id: 'l', type: 'login' },
-          { id: 'w', type: 'wait', target: { selectors: [{ kind: 'css', value: '#orders' }] } },
-          { id: 'p', type: 'loop', loop: { over: 'until_missing', selector: '#next', max: 10 }, steps: [
-            { id: 'e', type: 'extract_table', name: 'orders', target: { selectors: [{ kind: 'css', value: '#orders' }], row_selector: 'tbody > tr' } },
-          ] },
-        ],
-      };
-      await call('PATCH', `/flows/${flow.id}`, { compiled });
+      const paged = await call('POST', '/flows', { name: 'Export all pages', start_url: `${base}/login.html`, steps: [
+        { id: 'g', type: 'goto', url: `${base}/login.html` },
+        { id: 'l', type: 'login' },
+        { id: 'w', type: 'wait', target: { selectors: [{ kind: 'css', value: '#orders' }] } },
+        { id: 'p', type: 'loop', loop: { over: 'until_missing', selector: '#next', max: 10 }, steps: [
+          { id: 'e', type: 'extract_table', name: 'orders', target: { selectors: [{ kind: 'css', value: '#orders' }], row_selector: 'tbody > tr' } },
+        ] },
+      ] });
       await window.autobrowser.profiles.refresh();
-      return { profileId: prof.id, flowId: flow.id };
+      return { profileId: prof.id, flowId: flow.id, pagedId: paged.id };
     }, { steps, base });
 
     // ---------------------------------------------------- replay exact (fresh profile = not logged in)
@@ -157,93 +148,23 @@ function screen(name) {
     check(exact.status === 'success', 'exact replay succeeded (filled login from vault)');
     check(r1.output[0] && r1.output[0].data.length === 4 && r1.output[0].data[0].Order === '#1001', 'exact replay extracted 4 rows');
 
-    // ---------------------------------------------------- compiled flow: login + pagination loop
+    // ---------------------------------------------------- hand-built flow: login + "on every page" loop
     await ui.evaluate(async (pid) => window.autobrowser.profiles.clearData(pid), ids.profileId);
-    const [comp] = await ui.evaluate(({ flow, pid }) => window.autobrowser.runner.run({ flow, profileIds: [pid], mode: 'compiled' }), { flow, pid: ids.profileId });
+    const paged = flows.find((f) => f.id === ids.pagedId);
+    const [comp] = await ui.evaluate(({ flow, pid }) => window.autobrowser.runner.run({ flow, profileIds: [pid], mode: 'exact' }), { flow: paged, pid: ids.profileId });
     const r2 = await getRun(comp.runId);
     if (comp.status !== 'success') console.log(r2.log.map((l) => l.msg).join('\n'));
     const rows = r2.output.flatMap((o) => o.data);
-    check(comp.status === 'success', 'compiled flow succeeded');
+    check(comp.status === 'success', 'login + page loop flow succeeded');
     check(rows.length === 12 && rows[11].Order === '#1012', `pagination loop collected all 12 rows (got ${rows.length})`);
 
-    // ---------------------------------------------------- Build with AI: goal -> review -> refine
-    // The Claude call is intercepted here (no API key in CI); the backend logic is unit-tested.
-    await ui.click('.railbtn[data-tip="Settings & AI"]');
-    await ui.fill('input[placeholder="sk-ant-…"]', 'sk-ant-test');
-    await ui.click('button:has-text("Save")');
-    await ui.waitForSelector('.tag:has-text("key saved")');
-    // switch provider: NVIDIA has no key yet, then save one and pick a model
-    await ui.click('.segmented button:has-text("NVIDIA")');
-    await ui.waitForSelector('.tag:has-text("not set")');
-    await ui.fill('input[placeholder="nvapi-…"]', 'nvapi-test');
-    await ui.click('button:has-text("Save")');
-    await ui.waitForSelector('.tag:has-text("key saved")');
-    check(await ui.inputValue('input[list="models-nvidia"]') === 'meta/llama-3.3-70b-instruct', 'NVIDIA default model shown');
-    await sleep(300);
-    screen('05a-settings-nvidia');
-    await ui.click('.segmented button:has-text("Claude")');
-    await ui.waitForSelector('input[list="models-anthropic"]');
-    check(await ui.inputValue('input[list="models-anthropic"]') === 'claude-opus-5-5', 'switching back keeps the Claude model and key');
-    const compileBodies = [];
-    await ui.route('**/flows/*/compile', async (route) => {
-      const body = JSON.parse(route.request().postData() || '{}');
-      compileBodies.push(body);
-      const refined = !!body.feedback;
-      const updated = {
-        ...flow,
-        description: body.goal || flow.description,
-        compiled: {
-          goal: 'Export every order from all pages as CSV',
-          summary: 'Login, then export the orders table on every page.',
-          understanding: 'You want to log in with each saved account and collect every order (number, customer, total) across all pages into one CSV.',
-          matches_goal: refined,
-          gaps: refined ? [] : ['You only recorded the first page; I added a loop over the "Next page" button.'],
-          suggestions: [
-            { title: 'Skip orders already exported', detail: 'Remember the last order number and stop there next time.', instruction: 'Stop when reaching an order number exported in a previous run' },
-            { title: 'Add the order link', detail: 'Save the URL of each order row.', instruction: 'Include the _link column in the output' },
-          ],
-          output_kind: 'data',
-          output_fields: [{ name: 'Order', description: 'Order number' }, { name: 'Customer', description: '' }, { name: 'Total', description: '' }],
-          variables: [], warnings: [],
-          steps: flow.compiled.steps,
-        },
-      };
-      await new Promise((r) => setTimeout(r, 600));
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(updated) });
-    });
     await ui.click('.railbtn[data-tip="Saved flows"]');
     await ui.click('.card:has-text("Export orders")');
-    await ui.click('button:has-text("Review / rebuild")');
-    await ui.waitForSelector('text=What are you trying to do?');
-    check(await ui.inputValue('input[placeholder^="e.g. name"]') === 'Order, Customer, Total', 'output fields prefilled from the picked table');
-    await ui.fill('textarea', 'Export every order from all pages as CSV, for each of my accounts');
-    await ui.click('button:has-text("Preview what the AI will see")');
-    const sentText = await ui.textContent('pre');
-    if (process.env.AB_DEBUG) console.log('LEAKS>>>', sentText.split('\n').filter((l) => REAL.test(l) || /s3cret/.test(l)).join('\n'));
-    check(sentText.includes('<table#orders>') && sentText.includes('tbody > tr') && sentText.includes('Export every order'), 'AI preview contains the page code and the goal');
-    check(!/alice@shop\.test|s3cret/.test(sentText) && !REAL.test(sentText), 'AI preview contains no page data or credentials (private mode)');
-    await sleep(200);
-    screen('05b-ai-preview');
-    await ui.click('button:has-text("Hide preview")');
-    await sleep(200);
-    screen('05-goal');
-    await ui.click('button:has-text("Build automation")');
-    await ui.waitForSelector('text=What I understood');
-    check(compileBodies[0].goal.startsWith('Export every order') && compileBodies[0].output_kind === 'data' && compileBodies[0].output_fields.length === 3, 'goal, output kind and fields sent to the AI build');
-    await ui.click('.card:has-text("Add the order link")');
-    await ui.fill('textarea', 'Only orders above $10');
-    await sleep(200);
-    screen('06-review');
-    await ui.click('button:has-text("Apply 1 & rebuild")');
-    await ui.waitForSelector('.tag:has-text("matches your goal")');
-    check(/_link column/.test(compileBodies[1].feedback) && /above \$10/.test(compileBodies[1].feedback), 'picked suggestion + feedback sent as refinement');
-    await ui.click('button:has-text("Looks good")');
-    await ui.waitForSelector('text=AI build');
+    await ui.waitForSelector('text=Export as plugin');
     await sleep(400);
     screen('07-flow-detail');
 
     // ---------------------------------------------------- Excel-driven form filling (2 files joined, checkbox, per-row results)
-    await ui.unroute('**/flows/*/compile');
     const FIX = path.join(__dirname, 'fixtures');
     const call = (m, p, body) => ui.evaluate(async ({ m, p, body }) => {
       const b = await window.autobrowser.backend();
@@ -626,6 +547,98 @@ function screen(name) {
     if (lres.status !== 'success') console.log(lrun.log.map((l) => `    ${l.level}: ${l.msg}`).join('\n'));
     check(lres.status === 'success' && lrun.output.some((o) => o.data === 'Logged in as alice'), 'run on the Default profile typed the recorded username + password and logged in');
     check(lrun.log.some((l) => /typed while recording/.test(l.msg)) && !JSON.stringify(lrun.log).includes('s3cret!'), 'run log says the recorded login was used, without showing it');
+    // ---------------------------------------------------- build a flow by hand with the step tools (nothing recorded)
+    await ui.fill('.address input', `${base}/orders.html?page=1`);
+    await ui.press('.address input', 'Enter');
+    const op = await tabPage(/orders\.html\?page=1/);
+    await op.waitForSelector('#who:not(:empty)');
+    if (!(await ui.isVisible('.panel button[title="Clear"]'))) await ui.click('.railbtn[data-tip="Recorder"]');
+    ui.once('dialog', (d) => d.accept());
+    await ui.click('button[title="Clear"]');
+    await waitFor(async () => (await ui.evaluate(() => localStorage.getItem('ab.recorder.draft'))) === '[]', 'cleared');
+    const draft = async () => JSON.parse(await ui.evaluate(() => localStorage.getItem('ab.recorder.draft')) || '[]');
+    const pickWith = async (tool, sel, n) => {
+      await ui.click(`.tool:has-text("${tool}")`);
+      await sleep(400);
+      await op.click(sel);
+      await waitFor(async () => (await draft()).length >= n, `${tool} step`);
+    };
+    await pickWith('Read text', '#who', 2); // first pick starts the page: goto + read
+    await pickWith('Read link', '#next', 3);
+    let hs = await draft();
+    check(hs[0].type === 'goto' && hs[1].type === 'extract_text' && !hs[1].attr && hs[2].attr === 'href', 'picking with "Read text" / "Read link" added steps (no recording needed)');
+    // put a "Wait for text" right after the first step
+    await ui.locator('.step').first().locator('button[aria-label="Insert after"]').click();
+    await ui.click('.tool:has-text("Wait for text")');
+    await ui.fill('input[placeholder="e.g. Saved successfully"]', 'Logged in as');
+    hs = await draft();
+    check(hs[1].type === 'wait' && hs[1].text === 'Logged in as', '"Add a step after this one" puts the new step in the right place');
+    await ui.click('button:has-text("Add at the end instead")').catch(() => {});
+    // "Only if": read the link only on page 1
+    const linkCard = ui.locator('.step', { hasText: 'Read link address' });
+    await linkCard.locator('select').filter({ has: ui.locator('option[value="url_contains"]') }).selectOption('url_contains');
+    await linkCard.locator('input[placeholder="e.g. /login"]').fill('page=1');
+    // test one step on the page
+    await ui.locator('.step', { hasText: 'Extract text' }).locator('button[aria-label="Test step"]').click();
+    await ui.waitForSelector('.toast:has-text("Step works")');
+    check(true, '"Test this step" ran it on the open page');
+    // select the two read steps and repeat them on every page (pick the Next button)
+    await ui.locator('.step', { hasText: 'Extract text' }).locator('input[aria-label="Select step"]').check();
+    await linkCard.locator('input[aria-label="Select step"]').check();
+    await ui.click('button:has-text("On every page (pick Next)")');
+    await sleep(400);
+    await op.click('#next');
+    await waitFor(async () => (await draft()).some((s) => s.type === 'loop'), 'page loop');
+    hs = await draft();
+    const pl = hs.find((s) => s.type === 'loop');
+    check(pl.loop.over === 'until_missing' && /next/.test(pl.loop.selector) && pl.steps.length === 2, 'selected steps wrapped in "on every page" with the picked Next button');
+    check(op.url().includes('page=1'), 'picking the Next button did not click it');
+    if (await ui.isVisible('.recbtn.live')) await ui.click('.recbtn');
+    await sleep(300);
+    screen('17-built-by-hand');
+    await ui.fill('input[placeholder^="Flow name"]', 'Read every page');
+    await ui.click('footer button:has-text("Save")');
+    await ui.waitForSelector('text=Saved "Read every page"');
+    const handFlow = (await call('GET', '/flows')).find((f) => f.name === 'Read every page');
+    const [hres] = await ui.evaluate((flow) => window.autobrowser.runner.run({ flow, profileIds: [null], mode: 'exact' }), handFlow);
+    const hrun = await call('GET', `/runs/${hres.runId}`);
+    if (hres.status !== 'success') console.log(hrun.log.map((l) => `    ${l.level}: ${l.msg}`).join('\n'));
+    const whoOut = hrun.output.filter((o) => o.name === 'text');
+    const linkOut = hrun.output.filter((o) => o.name === 'link');
+    check(hres.status === 'success' && whoOut.length === 3, `hand-built flow read all 3 pages (got ${whoOut.length})`);
+    check(linkOut.length === 1 && /page=2/.test(linkOut[0].data), '"Only if" step ran only on page 1 and read the link address');
+
+    // ---------------------------------------------------- a flow used as a step of another flow
+    const mainFlow = await call('POST', '/flows', { name: 'Uses another flow', steps: [
+      { id: 'f', type: 'flow', value: handFlow.id },
+      { id: 'b', type: 'back' },
+      { id: 'h', type: 'hover', target: css('#next') },
+      { id: 'k', type: 'press', key: 'Control+A' },
+      { id: 'x', type: 'extract_text', name: 'heading', target: css('h1') },
+    ] });
+    const [mres] = await ui.evaluate((flow) => window.autobrowser.runner.run({ flow, profileIds: [null], mode: 'exact' }), mainFlow);
+    const mrun = await call('GET', `/runs/${mres.runId}`);
+    if (mres.status !== 'success') console.log(mrun.log.map((l) => `    ${l.level}: ${l.msg}`).join('\n'));
+    check(mres.status === 'success' && mrun.output.filter((o) => o.name === 'text').length === 3 && mrun.output.some((o) => o.name === 'heading' && o.data === 'Orders'), '"Run a flow" step ran the other flow, then go back / hover / key combo steps');
+
+    // ---------------------------------------------------- flows as plugins: export, then import from a file
+    const bundle = await call('GET', `/flows/${mainFlow.id}/plugin`);
+    check(bundle.format === 'autobrowser-plugin' && bundle.flows.length === 2 && !/secret_ref|s3cret/.test(JSON.stringify(bundle)), 'plugin bundles the flow and the flow it uses, without secrets');
+    const plugFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ab-plug-')), 'Uses_another_flow.abflow');
+    fs.writeFileSync(plugFile, JSON.stringify(bundle));
+    const before = (await call('GET', '/flows')).length;
+    await ui.click('.railbtn[data-tip="Saved flows"]');
+    const backBtn = ui.locator('.panel button[aria-label="Back"]');
+    if (await backBtn.isVisible().catch(() => false)) await backBtn.click();
+    const [chooser] = await Promise.all([ui.waitForEvent('filechooser'), ui.click('button:has-text("Import plugin")')]);
+    await chooser.setFiles(plugFile);
+    await ui.waitForSelector('.toast:has-text("Imported")');
+    const after = await call('GET', '/flows');
+    const imp = after.filter((f) => f.name.startsWith('Uses another flow')).find((f) => f.id !== mainFlow.id);
+    const impSub = imp && after.find((f) => f.id === imp.steps[0].value);
+    check(after.length === before + 2 && impSub && impSub.id !== handFlow.id && impSub.name.startsWith('Read every page'), 'imported plugin created both flows, linked to each other');
+    await sleep(400);
+    screen('18-plugin-imported');
     await ui.click('.railbtn[data-tip="Accounts & logins"]');
     await sleep(400);
     screen('08-accounts');

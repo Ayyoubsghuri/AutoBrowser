@@ -30,4 +30,3 @@ API_TOKEN = os.environ.get("AUTOBROWSER_TOKEN") or secrets.token_urlsafe(32)
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("AUTOBROWSER_PORT", "8765"))
 
-DEFAULT_MODEL = "claude-opus-5-5"

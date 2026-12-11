@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('autobrowser', {
   profiles: { refresh: inv('profiles:refresh'), clearData: inv('profiles:clear-data') },
   settings: { refresh: inv('settings:refresh') },
   recorder: { start: inv('rec:start'), stop: inv('rec:stop'), setMode: inv('rec:mode') },
-  runner: { run: inv('runner:run'), stop: inv('runner:stop'), resume: inv('runner:resume') },
+  runner: { run: inv('runner:run'), stop: inv('runner:stop'), resume: inv('runner:resume'), testStep: inv('runner:test-step') },
   openExternal: inv('shell:open'),
   // full path of a file picked in an <input type=file> (to save results next to the original)
   pathForFile: (file) => { try { return webUtils.getPathForFile(file) || null; } catch { return null; } },
