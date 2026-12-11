@@ -495,7 +495,9 @@ function isTextInput(el) {
 function templateFor(el, value) {
   const t = (el.type || '').toLowerCase();
   const hints = `${el.name || ''} ${el.id || ''} ${el.getAttribute('autocomplete') || ''} ${el.placeholder || ''}`.toLowerCase();
-  if (t === 'password') return { value: '{{account.password}}', secret: true };
+  // raw_value is stored encrypted by the main process and replaced by a reference before
+  // the step reaches the UI; it is used when the account has no saved login of its own
+  if (t === 'password') return { value: '{{account.password}}', secret: true, raw_value: value };
   if (/one-time-code|otp|totp|2fa|mfa|verification/.test(hints)) return { value: '{{account.totp}}', secret: true };
   if ((t === 'email' || t === 'text') && /username|email|login|user|e-mail|account/.test(hints)) {
     return { value: '{{account.username}}', sample: value };

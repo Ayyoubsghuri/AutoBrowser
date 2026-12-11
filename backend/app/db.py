@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS datasets (
   created REAL NOT NULL,
   updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS secrets (   -- values typed while recording (passwords), encrypted
+  id TEXT PRIMARY KEY,
+  value_enc TEXT NOT NULL,
+  created REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

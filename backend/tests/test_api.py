@@ -116,3 +116,22 @@ def test_profile_engine_and_default_engine(client):
     assert client.post("/profiles", json={"name": "x", "engine": "safari"}).status_code == 422
     assert client.get("/settings").json()["default_engine"] == "chromium"
     assert client.put("/settings", json={"default_engine": "firefox"}).json()["default_engine"] == "firefox"
+
+
+def test_recorded_secret_is_encrypted_and_never_in_flows_or_ai(client, monkeypatch):
+    from app import ai, db
+    sid = client.post("/secrets", json={"value": "Tr0ub4dor&3"}).json()["id"]
+    raw = db.connect().execute("SELECT value_enc FROM secrets WHERE id=?", (sid,)).fetchone()[0]
+    assert "Tr0ub4dor" not in raw                                   # encrypted at rest
+    assert client.get(f"/secrets/{sid}").json()["value"] == "Tr0ub4dor&3"
+    assert client.get("/secrets/s_nope").status_code == 404
+    assert client.get(f"/secrets/{sid}", headers={"x-autobrowser-token": "bad"}).status_code == 401
+
+    steps = [{"id": "p", "type": "type", "secret": True, "value": "{{account.password}}", "secret_ref": sid}]
+    f = client.post("/flows", json={"name": "x", "steps": steps}).json()
+    assert "Tr0ub4dor" not in json.dumps(f)
+    client.put("/settings", json={"anthropic_api_key": "sk-test"})
+    text = client.post(f"/flows/{f['id']}/ai-preview", json={}).json()["text"]
+    assert "Tr0ub4dor" not in text
+    client.delete(f"/secrets/{sid}")
+    assert client.get(f"/secrets/{sid}").status_code == 404

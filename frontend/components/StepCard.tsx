@@ -115,6 +115,26 @@ export function StepCard({ step, index, onChange, onRemove, onMove, readOnly = f
         </div>
       )}
       {!readOnly && (step.type === 'type' || step.type === 'select') && !step.secret && <ValuePreview value={step.value} sampleRow={sampleRow} />}
+      {!readOnly && step.type === 'type' && /\{\{\s*account\.(username|password)/.test(step.value || '') && (() => {
+        const isPw = /account\.password/.test(step.value || '');
+        const recorded = isPw ? (step.secret_ref ? '•••••••• (encrypted on this computer)' : '') : String(step.sample ?? '');
+        return (
+          <div className="card compact" style={{ background: 'var(--input-bg)', gap: 4 }}>
+            <div className="small">
+              Types the {isPw ? 'password' : 'username'} saved for the account the flow runs as.
+              {recorded
+                ? <> If that account has none, it types what you typed while recording: <b className="mono">{recorded}</b>.</>
+                : <> {isPw ? 'No password was kept from the recording. Record it again, or save a login under Accounts.' : ''}</>}
+            </div>
+            {recorded && (
+              <label className="small row" style={{ gap: 6 }}>
+                <input type="checkbox" checked={!!step.use_recorded} onChange={(e) => set({ use_recorded: e.target.checked || undefined })} />
+                Always type what I typed while recording
+              </label>
+            )}
+          </div>
+        );
+      })()}
       {!readOnly && step.type === 'check' && (
         <div className="row" style={{ gap: 6 }}>
           <select className="select small grow" value={['true', 'false'].includes(step.value || '') ? step.value : 'col'}

@@ -206,6 +206,7 @@ class Runner {
       }
       const ctx = {
         wc, tab, mode, state, log, flowId: flow.id, flowName: flow.name, profileId, runId: run.id, onlyRows: rows, tabStack: [],
+        recordedSteps: flow.steps || [],
         vars: { ...builtinVars(), account, vars: {} },
         output: (name, data) => {
           outBuf.push({ name, data, url: wc.getURL(), profile_id: profileId, t: Date.now() });
@@ -468,7 +469,8 @@ class Runner {
       }
 
       case 'type': {
-        const text = v(step.value ?? '');
+        const text = await this.typedValue(ctx, step);
+        if (text === null) return; // the person typed it during a pause (2FA code)
         ctx.log('info', `Type into ${step.target?.label || step.target?.tag || 'field'}: ${step.secret ? '••••••' : text}`, step.id);
         return this.fill(ctx, step, text);
       }
@@ -610,9 +612,68 @@ class Runner {
     }
   }
 
+  // What was typed while recording: username in clear (step.sample), password via its
+  // encrypted reference (step.secret_ref).
+  async recordedValue(step) {
+    if (step.secret_ref) {
+      const r = await this.deps.api('GET', `/secrets/${step.secret_ref}`).catch(() => null);
+      return r && r.value ? r.value : '';
+    }
+    return step.sample != null ? String(step.sample) : '';
+  }
+
+  /**
+   * Value for a 'type' step. {{account.username}} / {{account.password}} come from the saved
+   * login of the account the flow runs as; when there is none (e.g. the Default profile), the
+   * value typed while recording is used. A 2FA code cannot be reused, so the run pauses for it.
+   */
+  async typedValue(ctx, step) {
+    const raw = step.value ?? '';
+    const m = raw.match(/\{\{\s*account\.(username|password|totp)\b/);
+    if (!m) return render(raw, ctx.vars);
+    const field = m[1];
+    const label = field === 'totp' ? '2FA code' : field;
+    if (step.use_recorded) {
+      const rec = await this.recordedValue(step);
+      if (rec) return rec;
+    }
+    const saved = ctx.vars.account && ctx.vars.account[field];
+    if (saved) return render(raw, ctx.vars);
+    if (field === 'totp') {
+      await this.waitForHuman(ctx, 'Enter the 2FA / verification code in the page, then press Continue (or save a 2FA secret for this account).', step.id);
+      return null;
+    }
+    const rec = await this.recordedValue(step);
+    if (rec) {
+      ctx.log('info', `No saved ${label} for this account: using the ${label} typed while recording`, step.id);
+      return rec;
+    }
+    throw new Error(`No ${label} to type: save a login for this account (Accounts), or record the ${label} again`);
+  }
+
+  // Username / password typed while recording this flow, for login steps without a saved login.
+  async recordedLogin(ctx) {
+    const out = {};
+    const walk = async (steps) => {
+      for (const st of steps || []) {
+        if (st.type === 'type' && /\{\{\s*account\.username/.test(st.value || '') && !out.username) out.username = await this.recordedValue(st);
+        if (st.type === 'type' && /\{\{\s*account\.password/.test(st.value || '') && !out.password) out.password = await this.recordedValue(st);
+        if (st.steps) await walk(st.steps);
+      }
+    };
+    await walk(ctx.recordedSteps);
+    return out;
+  }
+
   async login(ctx, step) {
-    const acc = ctx.vars.account || {};
-    if (!acc.username && !acc.password) throw new Error('No saved login for this account/site. Add one under Accounts.');
+    const acc = { ...(ctx.vars.account || {}) };
+    if (!acc.username || !acc.password) {
+      const rec = await this.recordedLogin(ctx);
+      if ((!acc.username && rec.username) || (!acc.password && rec.password)) ctx.log('info', 'No saved login for this account: using what was typed while recording', step.id);
+      acc.username = acc.username || rec.username;
+      acc.password = acc.password || rec.password;
+    }
+    if (!acc.username && !acc.password) throw new Error('No saved login for this account/site. Add one under Accounts, or record the login once.');
     const frame = ctx.wc.mainFrame;
     let map = {};
     if (step.value) { try { map = JSON.parse(step.value); } catch {} }

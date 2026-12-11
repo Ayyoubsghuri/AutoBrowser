@@ -596,6 +596,36 @@ function screen(name) {
     check(fs.readFileSync(path.join(dlDir, 'receipt_1003.txt'), 'utf8') === 'Receipt for case 1003', 'downloaded file has the right content');
     const dr = drun2.output.filter((o) => o.name === '_rows').flatMap((o) => o.data);
     check(dr.length === 3 && dr[0].download === path.join(dlDir, 'receipt_1001.txt'), 'saved path recorded in each row\'s results');
+
+    // ---------------------------------------------------- password typed while recording is replayed (no saved account)
+    const lsteps = await recordOn(`${base}/login.html`, /login\.html/, async (pg) => {
+      await pg.evaluate(() => localStorage.removeItem('user'));
+      await pg.click('#email'); await pg.keyboard.type('alice@shop.test', { delay: 15 });
+      await pg.click('#password'); await pg.keyboard.type('s3cret!', { delay: 15 });
+      await pg.click('[data-testid=login-btn]');
+      const ord = await tabPage(/orders\.html/);
+      await ord.waitForSelector('#who:not(:empty)');
+      await sleep(500);
+      await ui.click('.tool:has-text("Pick text")');
+      await sleep(300);
+      await ord.click('#who');
+    });
+    const draftText = await ui.evaluate(() => localStorage.getItem('ab.recorder.draft'));
+    const pw = lsteps.find((s) => s.type === 'type' && s.value === '{{account.password}}');
+    const un = lsteps.find((s) => s.type === 'type' && s.value === '{{account.username}}');
+    check(pw && /^s_/.test(pw.secret_ref || '') && !draftText.includes('s3cret!'), 'typed password kept as an encrypted reference, never in the recording');
+    check(un && un.sample === 'alice@shop.test', 'typed username kept as the fallback');
+    check(await ui.isVisible('text=If that account has none, it types what you typed while recording'), 'step card explains the fallback');
+    screen('16-recorded-password');
+    const lflow = await call('POST', '/flows', { name: 'Login with typed password', start_url: `${base}/login.html`, steps: lsteps });
+    check(!JSON.stringify(lflow).includes('s3cret!'), 'saved flow does not contain the password');
+    const shopPage = await tabPage(/orders\.html|login\.html/);
+    await shopPage.evaluate(() => localStorage.removeItem('user')); // logged out
+    const [lres] = await ui.evaluate((flow) => window.autobrowser.runner.run({ flow, profileIds: [null], mode: 'exact' }), lflow);
+    const lrun = await call('GET', `/runs/${lres.runId}`);
+    if (lres.status !== 'success') console.log(lrun.log.map((l) => `    ${l.level}: ${l.msg}`).join('\n'));
+    check(lres.status === 'success' && lrun.output.some((o) => o.data === 'Logged in as alice'), 'run on the Default profile typed the recorded username + password and logged in');
+    check(lrun.log.some((l) => /typed while recording/.test(l.msg)) && !JSON.stringify(lrun.log).includes('s3cret!'), 'run log says the recorded login was used, without showing it');
     await ui.click('.railbtn[data-tip="Accounts & logins"]');
     await sleep(400);
     screen('08-accounts');

@@ -28,8 +28,12 @@ Replay it exactly with no AI, or let Claude turn it into a smarter automation
    2FA secret); everything is encrypted on your machine. You can also just open a tab as that account and log in by hand once.
    The session is kept.
 2. **Record**: open the site, press **Record**, then click and type as usual. Each action becomes a step:
-   - email/username fields become `{{account.username}}`, passwords `{{account.password}}`, 2FA fields `{{account.totp}}`.
-     Real secrets are never stored in a flow.
+   - email/username fields become `{{account.username}}`, passwords `{{account.password}}`, 2FA fields `{{account.totp}}`,
+     so one flow can log in as every account. What you typed is kept as a fallback: when the account the flow runs
+     as has no saved login (e.g. the Default profile), the run types the username and password you typed while
+     recording. The password is encrypted in the local vault, and the flow only holds a reference to it, so it is
+     not in recordings, exports or anything sent to the AI. A step can also be set to *always type what I typed*.
+     2FA codes expire, so without a saved 2FA secret the run pauses and asks you for the code.
    - **Pick table** grabs a whole table or repeated list (rows and columns). **Pick text** grabs one value.
    - **Wait for…**, **Pause**, **AI step** and **Log in with saved account** add steps by hand.
 3. **Tips**: every step has a *Tip for AI* box. Leave it **empty** to repeat exactly what you did.

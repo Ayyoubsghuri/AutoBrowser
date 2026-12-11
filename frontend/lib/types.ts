@@ -41,6 +41,10 @@ export type Step = {
   in_list?: { row_selector: string; index: number; count: number; inner: string; link: string | null; list_url: string };
   /** The click a for-each-item loop replaced (to undo the conversion). */
   origin_click?: Step;
+  /** typed while recording: encrypted value (passwords) kept in the local vault */
+  secret_ref?: string;
+  /** always type what was typed while recording, even if the account has a saved login */
+  use_recorded?: boolean;
   /** download steps: folder to save into (default Downloads/AutoBrowser/<flow name>) */
   folder?: string;
   condition?: Record<string, unknown>;
