@@ -174,7 +174,7 @@ function expectDownload(wc, pathFor, timeout = 90000) {
 function noteRecordedDownload(wc, filename) {
   if (!recording) return;
   const t = tabs.get(recording.tabId);
-  if (t && t.view.webContents === wc) sendUI('rec:download', { filename, ts: Date.now() });
+  if (t && t.view.webContents === wc) recSend('rec:download', { filename, ts: Date.now() });
 }
 
 // ------------------------------------------------------------------ UI <-> main
@@ -226,7 +226,7 @@ async function createFirefoxTab({ url, profileId = null, activate = true } = {})
   wc.on('did-stop-loading', () => { tab.loading = false; upd(); });
   wc.on('did-navigate', (_e, u) => {
     upd();
-    if (recording && recording.tabId === id && u !== 'about:blank') sendUI('rec:navigated', { tabId: id, url: u, ts: Date.now() });
+    if (recording && recording.tabId === id && u !== 'about:blank') recSend('rec:navigated', { tabId: id, url: u, ts: Date.now() });
   });
   wc.on('destroyed', () => { if (tabs.has(id)) closeTab(id, { fromPage: true }); });
   if (activate) activateTab(id); else layout();
@@ -282,7 +282,7 @@ function createChromiumTab({ url, profileId = null, activate = true, popupOption
   wc.on('page-favicon-updated', (_e, favs) => { tab.favicon = favs[0] || null; pushTabs(); });
   wc.on('did-navigate', (_e, u) => {
     upd();
-    if (recording && recording.tabId === id) sendUI('rec:navigated', { tabId: id, url: u, ts: Date.now() });
+    if (recording && recording.tabId === id) recSend('rec:navigated', { tabId: id, url: u, ts: Date.now() });
   });
   wc.on('did-fail-load', (_e, code, desc, u, isMain) => {
     if (isMain && code !== -3) sendUI('tabs:error', { tabId: id, code, desc, url: u });
@@ -375,7 +375,7 @@ function adoptFirefoxPopup(openerWc, wc) {
   wc.on('did-stop-loading', () => { tab.loading = false; upd(); });
   wc.on('did-navigate', (_e, u) => {
     upd();
-    if (recording && recording.tabId === id && u !== 'about:blank') sendUI('rec:navigated', { tabId: id, url: u, ts: Date.now() });
+    if (recording && recording.tabId === id && u !== 'about:blank') recSend('rec:navigated', { tabId: id, url: u, ts: Date.now() });
   });
   wc.on('destroyed', () => { if (tabs.has(id)) closeTab(id, { fromPage: true }); });
   activateTab(id);
@@ -414,19 +414,36 @@ function stopRecording() {
   recording = null;
 }
 
+// Recorder events are delivered in order, even when one of them needs a moment
+// (a typed password is stored encrypted before its step is shown).
+let recQueue = Promise.resolve();
+function recSend(channel, payload) {
+  recQueue = recQueue.then(() => sendUI(channel, payload)).catch(() => {});
+}
+
 ipcMain.on('rec:step', (e, step) => {
   if (!recording) return;
   const t = tabs.get(recording.tabId);
   if (!t || e.sender !== t.view.webContents) return;
   const frame = e.senderFrame;
   if (frame && frame !== t.view.webContents.mainFrame && step.target) step.target.frame = frame.url;
+  // a picked element goes to the UI before the mode switches back, so the waiting pick gets it
+  if (step.type === 'picked') sendUI('rec:step', step);
   if (recording.mode.startsWith('pick-') && step.type !== 'notice') {
     // one pick per click, then go back to normal recording
     recording.mode = 'record';
     broadcastMode(recording.tabId, 'record');
     sendUI('rec:state', { recording: true, tabId: recording.tabId, mode: 'record' });
   }
-  sendUI('rec:step', step);
+  if (step.type === 'picked') return;
+  const raw = step.raw_value;
+  delete step.raw_value; // never let the typed password reach the UI, the draft or a flow
+  recQueue = recQueue.then(async () => {
+    if (raw) {
+      try { step.secret_ref = (await api('POST', '/secrets', { value: raw })).id; } catch (err) { console.error('secret', err.message); }
+    }
+    sendUI('rec:step', step);
+  }).catch(() => {});
 });
 
 function recModeFor(sender) {
@@ -526,6 +543,11 @@ handle('engine:install-firefox', async () => {
 handle('tabs:show-firefox', (id) => { const t = tabs.get(id ?? activeTabId); if (t && t.view.external) t.view.webContents.focus(); });
 handle('runner:stop', (runId) => runner.stop(runId));
 handle('runner:resume', (runId, action) => runner.resume(runId, action));
+handle('runner:test-step', async ({ step, profileId = null, row = null } = {}) => {
+  const t = tabs.get(activeTabId);
+  if (!t || !t.url) return { ok: false, error: 'Open the page first (the step runs on the current tab)' };
+  return runner.testStep({ tab: t, step, profileId: profileId ?? t.profileId, row });
+});
 handle('shell:open', (url) => { if (/^https?:/.test(url)) shell.openExternal(url); });
 handle('file:pick', async ({ multiple = true } = {}) => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', ...(multiple ? ['multiSelections'] : [])] });
@@ -614,7 +636,6 @@ app.whenReady().then(async () => {
     api,
     emit: sendUI,
     speed: () => Number(settings.human_speed) || 1,
-    privacy: () => settings.privacy_mode !== false,
     expectDownload,
     downloadsDir: () => app.getPath('downloads'),
     documentsDir: () => app.getPath('documents'),

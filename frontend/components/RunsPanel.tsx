@@ -7,7 +7,7 @@ import type { Dataset, Run, RunLog, RunMode, RunProgress } from '@/lib/types';
 import type { AppCtx } from './Shell';
 
 const fmt = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const STATUS_TAG: Record<string, string> = { success: 'ok', failed: 'err', stopped: 'warn', running: 'ai' };
+const STATUS_TAG: Record<string, string> = { success: 'ok', failed: 'err', stopped: 'warn', running: 'ai' }; // 'ai' = accent colour
 
 export function RunsPanel({ ctx, logs, running, progress = {}, onClose }: { ctx: AppCtx; logs: RunLog[]; running: Record<string, string>; progress?: Record<string, RunProgress>; onClose: () => void }) {
   const b = bridge();
@@ -51,7 +51,7 @@ export function RunsPanel({ ctx, logs, running, progress = {}, onClose }: { ctx:
   const rerunFailed = async (r: Run, rowNums: number[]) => {
     const flow = ctx.flows.find((f) => f.id === r.flow_id);
     if (!flow) { ctx.toast('The flow of this run no longer exists', true); return; }
-    const mode: RunMode = r.mode === 'assist' || r.mode === 'compiled' ? r.mode : r.mode === 'ai' ? 'assist' : 'exact';
+    const mode: RunMode = 'exact';
     ctx.toast(`Re-running ${rowNums.length} row(s)…`);
     try { await b.runner.run({ flow, profileIds: [r.profile_id], mode, rows: rowNums }); load(); } catch (e: any) { ctx.toast(e.message, true); }
   };

@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, Bot, Circle, Cog, History, Home, Lock, Plus, RotateCw, Square, UserRound, Workflow, X, Loader2, Search,
+  ArrowLeft, ArrowRight, Circle, Cog, History, Home, Lock, Plus, RotateCw, Square, UserRound, Workflow, X, Loader2, Search,
   FileSpreadsheet, Hand,
 } from 'lucide-react';
 import { bridge } from '@/lib/bridge';
@@ -15,6 +15,8 @@ import { AccountsPanel } from './AccountsPanel';
 import { RunsPanel } from './RunsPanel';
 import { SettingsPanel } from './SettingsPanel';
 import { DataPanel } from './DataPanel';
+
+export type Picked = { target: NonNullable<Step['target']>; in_list?: Step['in_list']; text?: string };
 
 export type PanelId = 'recorder' | 'flows' | 'accounts' | 'data' | 'runs' | 'settings' | null;
 
@@ -32,6 +34,11 @@ export type AppCtx = {
   openPanel: (p: PanelId) => void;
   openFlow: (id: string) => void;
   focusFlowId: string | null;
+  /** Let the person click an element on the page (starts recording on the current tab if needed). */
+  pickElement: () => Promise<Picked | null>;
+  /** Where new steps go: an index in the step list, or null for the end. */
+  insertAt: number | null;
+  setInsertAt: (i: number | null) => void;
   activeTab: TabInfo | null;
 };
 
@@ -57,6 +64,11 @@ export default function Shell() {
   const [pauses, setPauses] = useState<RunPause[]>([]);
   const [recData, setRecData] = useState<RecData>(null);
   const recRowRef = useRef<Record<string, unknown> | null>(null);
+  const pickRef = useRef<((p: Picked | null) => void) | null>(null);
+  const pickArmedRef = useRef(false);
+  const [insertAt, setInsertAtState] = useState<number | null>(null);
+  const insertAtRef = useRef<number | null>(null);
+  const setInsertAt = (i: number | null) => { insertAtRef.current = i; setInsertAtState(i); };
   recRowRef.current = recData ? recData.dataset.rows[recData.rowIndex] || null : null;
   const [toastMsg, setToastMsg] = useState<{ msg: string; error?: boolean } | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -97,6 +109,10 @@ export default function Shell() {
       b.on('tabs:error', ({ desc, url }) => toast(`Could not load ${url}: ${desc}`, true)),
       b.on('rec:state', (s) => {
         setRec(s);
+        // a pick is cancelled when the mode moves away from it (Escape, another tool, recording stopped),
+        // not by the "recording started" event that arrives just before the pick mode is on
+        if (s.mode === 'pick-element') pickArmedRef.current = true;
+        else if (pickRef.current && (!s.recording || (s.mode && pickArmedRef.current))) { const cb = pickRef.current; pickRef.current = null; pickArmedRef.current = false; cb(null); }
         if (s.recording && s.url !== undefined) {
           // fresh recording: start with the page we're on
           setSteps((cur) => (cur.length || !s.url ? cur : [{ id: uid(), type: 'goto', url: s.url, ts: Date.now() }]));
@@ -104,13 +120,24 @@ export default function Shell() {
       }),
       b.on('rec:step', (step: Step & { type: string; message?: string }) => {
         if ((step as any).type === 'notice') { toast((step as any).message); return; }
+        if ((step as any).type === 'picked') {
+          const cb = pickRef.current; pickRef.current = null; pickArmedRef.current = false;
+          if (cb) cb({ target: step.target!, in_list: step.in_list, text: (step as any).text });
+          return;
+        }
         const s: Step = { ...step, id: uid(), tip: '' };
         // typed a value from the data row you are recording with? -> make it {{row.<column>}}
         const tpl = (s.type === 'type' || s.type === 'select') && !s.secret
           ? matchColumn(s.value, recRowRef.current) || (s.type === 'select' ? matchColumn(s.label, recRowRef.current) : null)
           : null;
         if (tpl) { s.sample = s.value; s.value = tpl; }
-        setSteps((cur) => [...cur, s]);
+        setSteps((cur) => {
+          const at = insertAtRef.current;
+          if (at == null || at >= cur.length) return [...cur, s];
+          insertAtRef.current = at + 1; // the next step goes after this one
+          setInsertAtState(at + 1);
+          return [...cur.slice(0, at), s, ...cur.slice(at)];
+        });
       }),
       b.on('rec:download', ({ filename }) => {
         setSteps((cur) => {
@@ -183,6 +210,17 @@ export default function Shell() {
   const ctx: AppCtx = {
     profiles, flows, settings, reloadProfiles, reloadFlows, reloadSettings, toast, openPanel: setPanel, activeTab,
     focusFlowId, openFlow: (id: string) => { setFocusFlowId(id); setPanel('flows'); },
+    insertAt, setInsertAt,
+    pickElement: async () => {
+      if (!activeTab || !activeTab.url) { toast('Open the page first, then pick the element on it', true); return null; }
+      if (!rec.recording) await b.recorder.start(activeTab.id);
+      if (pickRef.current) pickRef.current(null);
+      pickArmedRef.current = false;
+      const p = new Promise<Picked | null>((resolve) => { pickRef.current = resolve; });
+      await b.recorder.setMode('pick-element');
+      toast('Click the element on the page');
+      return p;
+    },
   };
   const profileOf = (id: string | null | undefined) => profiles.find((p) => p.id === id);
   const runningCount = Object.values(running).filter((s) => s === 'running').length;
@@ -257,7 +295,7 @@ export default function Shell() {
           </div>
           <div className="railgroup glass dock">
             <RailBtn id="runs" icon={runningCount ? <Loader2 size={20} className="spin" /> : <History size={20} />} tip="Runs & results" badge={runningCount || undefined} />
-            <RailBtn id="settings" icon={settings?.has_api_key ? <Bot size={20} /> : <Cog size={20} />} tip="Settings & AI" />
+            <RailBtn id="settings" icon={<Cog size={20} />} tip="Settings" />
           </div>
         </nav>
 

@@ -1,4 +1,4 @@
-import type { Step } from './types';
+import type { Step, Target } from './types';
 
 export const uid = () => Math.random().toString(36).slice(2, 9);
 
@@ -13,13 +13,15 @@ export function stepTitle(s: Step): string {
     case 'check': return `Set ${t?.label || t?.text || 'checkbox'} → ${s.value === 'true' ? 'on' : s.value === 'false' ? 'off' : s.value}`;
     case 'press': return `Press ${s.key}`;
     case 'scroll': return 'Scroll';
-    case 'wait': return t ? `Wait for ${what}` : `Wait ${(s.ms || 1000) / 1000}s`;
+    case 'wait': return s.text ? `Wait until the page shows “${s.text}”` : t ? `Wait for ${what}` : `Wait ${(s.ms || 1000) / 1000}s`;
+    case 'hover': return `Hover ${what}`;
+    case 'back': return 'Go back';
+    case 'flow': return 'Run another flow';
     case 'extract_table': return `Extract table → ${s.name || 'table'}`;
-    case 'extract_text': return `Extract text → ${s.name || 'text'}`;
+    case 'extract_text': return s.attr ? `Read ${s.attr === 'href' ? 'link address' : s.attr} → ${s.name || 'text'}` : `Extract text → ${s.name || 'text'}`;
     case 'login': return 'Log in with saved account';
-    case 'loop': return s.loop?.over === 'items' ? `For each item${s.loop.from ? ` in “${s.loop.from}”` : ' in the list'}` : `Repeat (${s.loop?.over || 'count'})`;
+    case 'loop': return s.loop?.over === 'rows' ? 'For each row on the page' : s.loop?.over === 'until_missing' ? 'On every page (until Next is gone)' : s.loop?.over === 'count' ? `Repeat ${s.loop.count || 1} times` : s.loop?.over === 'items' ? `For each item${s.loop.from ? ` in “${s.loop.from}”` : ' in the list'}` : `Repeat (${s.loop?.over || 'count'})`;
     case 'if': return 'If…';
-    case 'ai': return `AI: ${s.instruction || s.tip || ''}`;
     case 'upload': return `Upload ${s.value ? `“${s.value.length > 40 ? `${s.value.slice(0, 40)}…` : s.value}”` : 'a file'}`;
     case 'download': return `Download${s.value ? ` as “${s.value}”` : ''}`;
     case 'tab': return s.value === 'back' ? 'Back to the previous tab' : 'Close this tab, back to the previous one';
@@ -47,7 +49,7 @@ export function shouldAddGoto(steps: Step[], url: string, ts: number) {
 }
 
 /** Steps that read the current data row. */
-export const usesRow = (s: Step) => /\{\{\s*row\./.test(`${s.value || ''} ${s.url || ''} ${s.instruction || ''}`);
+export const usesRow = (s: Step) => /\{\{\s*row\./.test(`${s.value || ''} ${s.url || ''} ${s.text || ''}`);
 
 /** Default "repeat from here": the last page load before the first step that uses row data. */
 export function defaultRowStart(steps: Step[]): string | null {
@@ -111,4 +113,47 @@ export function undoRepeat(steps: Step[], loopIndex: number): Step[] {
   const loop = steps[loopIndex];
   if (!loop.origin_click) return steps;
   return [...steps.slice(0, loopIndex), loop.origin_click, ...(loop.steps || []), ...steps.slice(loopIndex + 1)];
+}
+
+// ------------------------------------------------------------------ building flows by hand
+
+/** A CSS selector the runner can use directly (for loops / conditions). */
+export function cssOf(t?: Target | null): string | null {
+  const c = (t?.selectors || []).find((x) => ['testid', 'id', 'name', 'aria', 'placeholder', 'css'].includes(x.kind));
+  return c ? c.value : null;
+}
+
+function rangeOf(steps: Step[], ids: Set<string>): [number, number] | null {
+  const idx = steps.map((s, i) => (ids.has(s.id) ? i : -1)).filter((i) => i >= 0);
+  return idx.length ? [Math.min(...idx), Math.max(...idx)] : null;
+}
+
+/** Wrap the selected steps (top level, first to last selected) in a loop. */
+export function wrapInLoop(steps: Step[], ids: Set<string>, loop: NonNullable<Step['loop']>): Step[] {
+  const r = rangeOf(steps, ids);
+  if (!r) return steps;
+  let children = steps.slice(r[0], r[1] + 1);
+  if (loop.over === 'rows' && loop.selector) {
+    // steps recorded on one row: make them find their element inside the current row
+    children = children.map((c) => {
+      if (!c.target || !c.in_list || c.in_list.row_selector !== loop.selector) return c;
+      const rel = { kind: 'css', value: `{{row}} ${c.in_list.inner}`.trim(), score: 1 };
+      return { ...c, target: { ...c.target, selectors: [rel, ...(c.target.selectors || [])] } };
+    });
+  }
+  const wrapped: Step = { id: uid(), type: 'loop', loop, steps: children, ts: Date.now() };
+  return [...steps.slice(0, r[0]), wrapped, ...steps.slice(r[1] + 1)];
+}
+
+/** Put a loop's / condition's steps back in place of it. */
+export function unwrap(steps: Step[], index: number): Step[] {
+  const s = steps[index];
+  if (!s || !s.steps) return steps;
+  const children = s.steps.map((c) => (c.target ? { ...c, target: { ...c.target, selectors: c.target.selectors.filter((x) => !String(x.value).startsWith('{{row}}')) } } : c));
+  return [...steps.slice(0, index), ...children, ...steps.slice(index + 1)];
+}
+
+export function rowSelectorOf(steps: Step[], ids: Set<string>): string | null {
+  for (const s of steps) if (ids.has(s.id) && s.in_list?.row_selector) return s.in_list.row_selector;
+  return null;
 }

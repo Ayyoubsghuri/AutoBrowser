@@ -105,7 +105,7 @@ async function waitFor(fn, label, timeout = 30000) {
     console.log('  recorded in Firefox:', steps.map((s) => `${s.type}${s.value ? `(${s.value})` : ''}`).join(' → '));
     check(steps.some((s) => s.type === 'type' && s.value === '{{account.username}}') && steps.some((s) => s.type === 'type' && s.value === '{{account.password}}'), 'recorder captured the login typed in Firefox');
     const table = steps.find((s) => s.type === 'extract_table');
-    check(table && table.target.columns.join() === 'Order,Customer,Total' && /<table#orders>/.test(table.page_outline || ''), 'table picked in Firefox (with masked page outline)');
+    check(table && table.target.columns.join() === 'Order,Customer,Total', 'table picked in Firefox');
 
     // replay exactly, as the Firefox account, starting logged out
     const flow = await call('POST', '/flows', { name: 'FF orders', start_url: `${base}/login.html`, steps });

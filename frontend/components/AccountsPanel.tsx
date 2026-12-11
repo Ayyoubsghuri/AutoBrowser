@@ -27,7 +27,7 @@ function CredentialForm({ profile, onDone, ctx }: { profile: Profile; onDone: ()
       <label className="label">Password<input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" /></label>
       <label className="label">2FA secret (optional, base32 from the QR setup)<input className="input mono" value={totp} onChange={(e) => setTotp(e.target.value)} placeholder="JBSWY3DPEHPK3PXP" /></label>
       <div className="row"><button className="btn grow" onClick={onDone}>Cancel</button><button className="btn primary grow" onClick={save}>Save login</button></div>
-      <div className="small muted row"><ShieldCheck size={12} /> Encrypted on this computer. Never sent to the AI.</div>
+      <div className="small muted row"><ShieldCheck size={12} /> Encrypted on this computer. Never leaves it.</div>
     </div>
   );
 }

@@ -2,8 +2,9 @@
 
 A desktop browser (Windows `.exe`) that **learns automations from your clicks**.
 Open a website, press **Record**, use the site normally, then save it as a flow.
-Replay it exactly with no AI, or let Claude turn it into a smarter automation
-(loops over table rows, pagination, login, variables) from the tips you leave on each step.
+Everything runs **on your computer**: no AI, no cloud account, nothing sent anywhere. Build smarter flows
+(loops over table rows, every page, conditions, login, Excel data) with point-and-click step tools, and
+share flows as **plugin files** or reuse one flow inside another.
 
 ```
 ┌──────────────── Electron shell (.exe) ─────────────────┐
@@ -15,9 +16,8 @@ Replay it exactly with no AI, or let Claude turn it into a smarter automation
                │ localhost + secret token
 ┌──────────────▼──────────────┐
 │ FastAPI backend (bundled)   │  SQLite: flows, runs, accounts
-│ Encrypted vault (Fernet)    │  passwords, 2FA secrets, API key
-│ AI: Claude / OpenAI / NVIDIA│  optional
-│ steps / self-healing        │
+│ Encrypted vault (Fernet)    │  passwords, 2FA secrets
+│ Excel / CSV / PDF data      │  all local, no network calls
 └─────────────────────────────┘
 ```
 
@@ -28,20 +28,15 @@ Replay it exactly with no AI, or let Claude turn it into a smarter automation
    2FA secret); everything is encrypted on your machine. You can also just open a tab as that account and log in by hand once.
    The session is kept.
 2. **Record**: open the site, press **Record**, then click and type as usual. Each action becomes a step:
-   - email/username fields become `{{account.username}}`, passwords `{{account.password}}`, 2FA fields `{{account.totp}}`.
-     Real secrets are never stored in a flow.
+   - email/username fields become `{{account.username}}`, passwords `{{account.password}}`, 2FA fields `{{account.totp}}`,
+     so one flow can log in as every account. What you typed is kept as a fallback: when the account the flow runs
+     as has no saved login (e.g. the Default profile), the run types the username and password you typed while
+     recording. The password is encrypted in the local vault, and the flow only holds a reference to it, so it is
+     not in recordings, exports or plugin files. A step can also be set to *always type what I typed*.
+     2FA codes expire, so without a saved 2FA secret the run pauses and asks you for the code.
    - **Pick table** grabs a whole table or repeated list (rows and columns). **Pick text** grabs one value.
-   - **Wait for…**, **Pause**, **AI step** and **Log in with saved account** add steps by hand.
-3. **Tips**: every step has a *Tip for AI* box. Leave it **empty** to repeat exactly what you did.
-   Write a tip when you mean something more general: *"do this for every row"*, *"keep clicking next until the last page"*,
-   *"pick the newest order"*, *"type today's date"*.
-4. **Save** or **Save & build with AI**. Then, under **Flows**, pick the accounts to run as and a mode:
-
-| Mode | What runs | Needs an AI key |
-|---|---|---|
-| **Exact** | your recording, step by step | no |
-| **AI assist** | your recording; steps with a tip are done by the AI agent; broken selectors are re-found by AI | yes |
-| **AI-built** | the flow Claude built from your recording and tips (loops, login, pagination, variables) | only for its `ai` steps |
+3. **Add steps by hand** (no recording needed), see *Step tools* below. ➕ on a step adds the next one right after it.
+4. **Save flow**. Then, under **Flows**, pick the accounts to run as and press **Run**.
 
 Results (tables, text) are listed under **Runs** and can be exported as CSV or JSON.
 
@@ -55,13 +50,40 @@ The price, stock or anything else is often only on each item's own page. Record 
 AutoBrowser opens every item: by its link, or by clicking its row on the list page when there is no link.
 It runs your steps there and returns one table (`products_details`) with each item's list columns plus the values
 you picked. Items that fail get `_status: failed` and the run carries on. **Undo** on the loop turns it back into the
-original steps. "Build with AI" can also produce this loop from a goal like *"price of every product, all pages"*.
+original steps.
+
+### Step tools: build any flow by pointing and clicking
+**Recorder → Add a step**. *Pick on the page* tools ask you to click an element on the open page:
+
+| Tool | Does |
+|---|---|
+| Click, Hover, Type text, Tick box | act on that element (Hover opens menus that open on mouse-over) |
+| Read text, Read link | save its text, or the address a link points to (`href`; other attributes in the step) |
+| Upload file, Download | file fields and download links (see below) |
+| Wait for it | wait until it shows up |
+
+Other tools: **Open address**, **Wait** (seconds), **Wait for text**, **Press key** (also combos like `Control+A`),
+**Scroll**, **Go back**, **Close tab**, **Pause for me**, **Log in** and **Run a flow**.
+
+- **Loops:** tick the steps (☐ on each card), then **For each row on the page** (steps on a row are scoped to each
+  row), **On every page (pick Next)** (repeats, clicks Next, stops when there is no Next button) or **N times**.
+  **Unwrap** on a loop undoes it.
+- **Only if…** on any step: run it only when an element is (or isn't) on the page, the page shows some text, the
+  address contains something, or a data column is empty / equals / contains a value.
+- **▶ Test** on a step runs just that step on the open page, so you can check it before saving.
+- **Note** on a step is just for you.
+
+### Flows as plugins
+- **Run a flow** step: use another saved flow as one step (e.g. a shared *Log in* flow). The flow page shows where a
+  flow is used.
+- **Flows → Export as plugin** saves a `.abflow` file with the flow and every flow it uses. Passwords, saved logins
+  and your data rows are **never** included: only the steps and the data columns it expects.
+- **Flows → Import plugin** adds it on another computer. The message tells you which data columns or login it needs.
 
 ### Filling websites from Excel, CSV or PDFs
 1. **Data** (spreadsheet icon) → **Import** an `.xlsx`, `.xls` or `.csv` (pick the sheet and header row), or several **PDFs**:
    each PDF becomes one row. Fields come from fillable PDF form fields, or from rules you set: *after label*
-   ("File number") or a regex. **Suggest rules** asks the AI; in private mode it only sees the labels shared by all
-   your PDFs. Everything else stays local.
+   ("File number") or a regex. Everything stays local.
 2. **Recorder** → *Data* → choose the file. Record one entry by hand using row 1. Values you type that match the row
    become `{{row.Column}}` automatically, and you can also pick a column on any step. Checkboxes are recorded as
    **set on / off** steps and can follow a column (yes / x / 1 / true / oui = ticked).
@@ -104,35 +126,6 @@ skipped. Statuses are also kept in the data source, so the flow option **skip ro
   `receipt_{{row.Case ID}}` (the site's extension is kept). Files go to `Downloads\AutoBrowser\<flow name>` or a
   folder you choose, and the saved path is added to the row's results.
 
-### AI providers
-Pick one in **Settings → AI**; each keeps its own encrypted key and model:
-
-| Provider | Key from | Default model | Notes |
-|---|---|---|---|
-| **Claude** (Anthropic) | console.anthropic.com | `claude-opus-5-5` | strict JSON output, screenshots |
-| **OpenAI** | platform.openai.com | `gpt-5` | strict JSON output, screenshots; optional server URL for any OpenAI-compatible API (OpenRouter, Ollama, LM Studio…) |
-| **NVIDIA** | build.nvidia.com | `meta/llama-3.3-70b-instruct` | hosted NIM models; screenshots only sent to vision models; weaker models may fail on large flows |
-
-You can type any model id your account can use.
-
-### Private mode (on by default): the AI reads the code, never the data
-For government, banking, health or any personal data. With **Settings → Private mode** on:
-
-- While recording, each page is saved as a **code outline**: HTML structure, ids, classes, field names,
-  labels, column headers and button captions. Every data value is masked by its shape:
-  `John Smith 2024-05-01` → `Xxxx Xxxxx 9999-99-99`, `$1,250.00` → `$9,999.99`. Long lists collapse to
-  "… 47 more rows like the ones above".
-- **Build with AI** sends only that outline and your steps with values masked, URL parameters
-  removed (`?id=…`) and text-based selectors dropped. The AI builds loops, pagination and extraction from the
-  structure; the real selectors and values are **put back on your computer** after it answers.
-- **During runs**, AI steps get the masked outline instead of the page text, **no screenshots**, and
-  `{{row.x}}` placeholders instead of real row values (filled in locally when typing).
-- **Preview what the AI will see** on the Build with AI screen shows the exact text that would be sent.
-- Passwords and 2FA codes are never sent in any mode. Your own goal text is sent as written, so don't paste data into it.
-
-For zero data leaving the machine at all, combine private mode with a local model (OpenAI provider +
-`http://localhost:11434/v1` for Ollama), or skip AI and run flows in **Exact** mode.
-
 ### Templates you can use in values
 `{{account.username}}` `{{account.password}}` `{{account.totp}}` `{{today}}` `{{now}}` `{{row.<column>}}` (inside a row loop) `{{vars.<name>}}` (results of earlier extract steps)
 
@@ -144,7 +137,7 @@ AutoBrowser's own tabs are Chromium (Electron can only embed Chromium). You can 
 - Pick Firefox as the **default** for new tabs, or per account (**Accounts → Browser**). Each Firefox account keeps
   its own profile, logins and cookies.
 - Firefox opens in **its own window** next to AutoBrowser. The tab bar shows it with an `FF` badge, and
-  **Show Firefox window** brings it forward. Recording, Pick table/text, runs, Excel/PDF data, AI steps and private mode
+  **Show Firefox window** brings it forward. Recording, Pick table/text, step tools, runs and Excel/PDF data
   all work the same as with the built-in browser.
 - Sites see a normal Firefox: real Firefox user agent and `navigator.webdriver === false`.
 
@@ -191,7 +184,7 @@ This produces `desktop/release/AutoBrowser Setup <version>.exe` (installer) and
 ## Layout
 
 ```
-backend/    FastAPI app (flows, runs, accounts vault, Claude integration), PyInstaller spec, tests
+backend/    FastAPI app (flows, runs, accounts vault, data, plugins), PyInstaller spec, tests
 frontend/   Next.js UI (static export, loaded by Electron from app://autobrowser)
 desktop/    Electron main process, page preload (stealth + recorder + DOM engine), replay runner
 scripts/    build-windows.ps1

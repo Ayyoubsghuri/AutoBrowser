@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import anthropic
-import openai
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
-from .. import ai, data_rows, db
-from ..schemas import CompileIn, FlowIn, FlowPatch
+from .. import data_rows, db, plugins
+from ..schemas import FlowIn, FlowPatch
 
 router = APIRouter(tags=["flows"])
 
@@ -60,46 +59,6 @@ def delete_flow(fid: str):
     return {"ok": True}
 
 
-@router.post("/flows/{fid}/compile")
-def compile_flow(fid: str, body: CompileIn | None = None):
-    flow = _flow(fid)
-    body = body or CompileIn()
-    goal = (body.goal or "").strip() or None
-    if goal and goal != flow.get("description"):
-        with db.tx() as c:
-            c.execute("UPDATE flows SET description=? WHERE id=?", (goal, fid))
-        flow["description"] = goal
-    try:
-        compiled = ai.compile_flow(flow, goal=goal, output_kind=body.output_kind,
-                                   output_fields=body.output_fields, feedback=(body.feedback or "").strip() or None)
-    except ai.AIUnavailable as e:
-        raise HTTPException(400, str(e))
-    except (anthropic.AuthenticationError, openai.AuthenticationError):
-        raise HTTPException(401, "The AI API key is invalid.")
-    except (anthropic.RateLimitError, openai.RateLimitError):
-        raise HTTPException(429, "AI rate limit hit, retry shortly.")
-    except (anthropic.APIConnectionError, openai.APIConnectionError):
-        raise HTTPException(503, "Could not reach the AI provider.")
-    except (anthropic.APIStatusError, openai.APIStatusError) as e:
-        raise HTTPException(502, f"AI provider error: {e.message}")
-    except ValueError as e:
-        raise HTTPException(502, f"AI returned an invalid flow: {e}")
-    with db.tx() as c:
-        c.execute("UPDATE flows SET compiled=?, updated=? WHERE id=?", (db.dumps(compiled), db.now(), fid))
-    return _flow(fid)
-
-
-@router.post("/flows/{fid}/ai-preview")
-def ai_preview(fid: str, body: CompileIn | None = None):
-    """Exactly what 'Build with AI' would send, without sending it."""
-    flow = _flow(fid)
-    body = body or CompileIn()
-    system, text = ai.build_compile_prompt(flow, goal=(body.goal or "").strip() or None, output_kind=body.output_kind,
-                                           output_fields=body.output_fields, feedback=(body.feedback or "").strip() or None)
-    from .. import settings_store
-    return {"private": settings_store.get_privacy(), "text": text, "chars": len(text)}
-
-
 @router.get("/flows/{fid}/data-rows")
 def flow_data_rows(fid: str, limit: int | None = None, rows: str | None = None):
     """The rows this flow will loop over: main data + joined files, filtered."""
@@ -112,3 +71,39 @@ def flow_data_rows(fid: str, limit: int | None = None, rows: str | None = None):
     except LookupError as e:
         raise HTTPException(404, str(e))
     return {"columns": columns, "rows": picked[:limit] if limit else picked, "total": total}
+
+
+
+def _maybe_flow(fid: str):
+    row = db.connect().execute("SELECT * FROM flows WHERE id=?", (fid,)).fetchone()
+    return db.row_to_dict(row)
+
+
+def _maybe_dataset(did: str):
+    try:
+        return data_rows.get_dataset(did)
+    except LookupError:
+        return None
+
+
+@router.get("/flows/{fid}/plugin")
+def export_plugin(fid: str):
+    """The flow and every flow it uses as a step, as one plugin file (no passwords, no data files)."""
+    try:
+        return plugins.export_bundle(fid, _maybe_flow, _maybe_dataset)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+class PluginIn(BaseModel):
+    bundle: dict
+
+
+@router.post("/plugins/import")
+def import_plugin(body: PluginIn):
+    def create(f: dict) -> str:
+        return create_flow(FlowIn(**f))["id"]
+    try:
+        return plugins.import_bundle(body.bundle, create)
+    except ValueError as e:
+        raise HTTPException(400, str(e))

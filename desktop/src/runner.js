@@ -1,10 +1,5 @@
-// Replays flows inside real browser tabs.
-//
-// Run modes:
-//   exact    - replay recorded steps literally. No AI, no API key, free.
-//   assist   - recorded steps, but steps that carry a tip are handed to the AI
-//              agent, and selectors that broke are re-found by the AI.
-//   compiled - run the AI-built version of the flow (loops, login, variables).
+// Replays flows inside real browser tabs. Everything runs on this computer:
+// steps, loops, conditions, data rows and flows used as steps.
 const { ipcMain } = require('electron');
 const { Human, sleep } = require('./human');
 const fs = require('fs');
@@ -196,8 +191,7 @@ class Runner {
     try {
       const tab = await this.deps.tabForProfile(profileId);
       const wc = tab.view.webContents;
-      const steps = mode === 'compiled' ? (flow.compiled && flow.compiled.steps) || [] : flow.steps || [];
-      if (mode === 'compiled' && !steps.length) throw new Error('This flow has no AI-built version yet. Click "Build with AI" first.');
+      const steps = flow.steps || [];
       let account = {};
       if (profileId) {
         let site = flow.start_url || '';
@@ -206,6 +200,7 @@ class Runner {
       }
       const ctx = {
         wc, tab, mode, state, log, flowId: flow.id, flowName: flow.name, profileId, runId: run.id, onlyRows: rows, tabStack: [],
+        recordedSteps: flow.steps || [],
         vars: { ...builtinVars(), account, vars: {} },
         output: (name, data) => {
           outBuf.push({ name, data, url: wc.getURL(), profile_id: profileId, t: Date.now() });
@@ -349,39 +344,7 @@ class Runner {
       }
       await sleep(300);
     }
-    // Self-heal with AI (assist / compiled modes only).
-    if (ctx.mode !== 'exact') {
-      const healed = await this.aiLocate(ctx, step).catch((e) => { ctx.log('warn', `AI could not re-find element: ${e.message}`, step.id); return null; });
-      if (healed) return healed;
-    }
     return null;
-  }
-
-  async aiLocate(ctx, step) {
-    const frame = ctx.wc.mainFrame;
-    const snap = await this.snapshot(ctx, false);
-    const desc = step.tip || step.target?.label || step.target?.text || `${step.type} target`;
-    const res = await this.deps.api('POST', '/ai/locate', { description: desc, recorded: step.target, snapshot: snap });
-    if (!res || res.index < 0 || res.confidence < 0.4) return null;
-    const r = await frameCall(frame, 'rectOfIndex', { index: res.index });
-    if (!r || !r.found) return null;
-    ctx.log('info', `AI re-found the element (${Math.round(res.confidence * 100)}%): ${res.reason}`, step.id);
-    return { ...r, frame };
-  }
-
-  async snapshot(ctx, withScreenshot = true) {
-    // Private mode: the AI gets the page's code outline with every value masked, and no screenshot.
-    const privateMode = !!(this.deps.privacy && this.deps.privacy());
-    const snap = await frameCall(ctx.wc.mainFrame, 'snapshot', { privateMode });
-    if (withScreenshot && !privateMode) {
-      try {
-        const img = await ctx.wc.capturePage();
-        const size = img.getSize();
-        const scaled = size.width > 1280 ? img.resize({ width: 1280 }) : img;
-        snap.screenshot_b64 = scaled.toJPEG(70).toString('base64');
-      } catch {}
-    }
-    return snap;
   }
 
   async settle(ctx, minMs = 250) {
@@ -445,11 +408,6 @@ class Runner {
     const v = (s) => render(s, ctx.vars);
     const label = step.tip ? ` — ${step.tip}` : '';
 
-    // In assist mode, a recorded step with a tip is executed by the AI agent.
-    if (ctx.mode === 'assist' && step.tip && step.type !== 'ai' && step.type !== 'goto') {
-      const what = step.target ? ` (recorded: ${step.type} on "${step.target.text || step.target.label || step.target.tag}")` : '';
-      return this.aiStep(ctx, { ...step, type: 'ai', instruction: `${step.tip}${what}` });
-    }
 
     if (step.type !== 'if' && step.condition && !(await this.conditionTrue(ctx, step.condition))) {
       ctx.log('info', `Skip ${step.type} (condition not met)`, step.id);
@@ -468,7 +426,8 @@ class Runner {
       }
 
       case 'type': {
-        const text = v(step.value ?? '');
+        const text = await this.typedValue(ctx, step);
+        if (text === null) return; // the person typed it during a pause (2FA code)
         ctx.log('info', `Type into ${step.target?.label || step.target?.tag || 'field'}: ${step.secret ? '••••••' : text}`, step.id);
         return this.fill(ctx, step, text);
       }
@@ -545,16 +504,32 @@ class Runner {
       case 'pause':
         return this.waitForHuman(ctx, v(step.value || step.instruction || 'Check the page, then press Continue.'), step.id);
 
-      case 'press':
-        ctx.log('info', `Press ${step.key}`, step.id);
-        await this.human.key(ctx.wc, step.key || 'Enter');
+      case 'press': {
+        // "Enter", "Tab", "Control+A", "Shift+Tab", "Alt+ArrowDown"…
+        const parts = String(step.key || 'Enter').split('+').map((x) => x.trim()).filter(Boolean);
+        const key = parts.pop();
+        const mods = parts.map((m) => ({ ctrl: 'control', control: 'control', shift: 'shift', alt: 'alt', option: 'alt', cmd: 'meta', meta: 'meta', win: 'meta' }[m.toLowerCase()])).filter(Boolean);
+        ctx.log('info', `Press ${step.key || 'Enter'}`, step.id);
+        await this.human.key(ctx.wc, key.length === 1 && mods.length ? key.toLowerCase() : key, mods);
         return this.settle(ctx, 300);
+      }
 
       case 'scroll':
         await this.human.scroll(ctx.wc, Number(step.value) || 600);
         return this.human.wait(200, 500);
 
       case 'wait': {
+        if (step.text) {
+          const want = v(step.text);
+          ctx.log('info', `Wait until the page shows "${want}"`, step.id);
+          const end = Date.now() + (step.ms || 20000);
+          for (;;) {
+            this.checkStop(ctx);
+            if (await frameCall(ctx.wc.mainFrame, 'textContains', { text: want }).catch(() => false)) return;
+            if (Date.now() > end) throw new Error(`"${want}" did not appear`);
+            await sleep(400);
+          }
+        }
         if (step.target) {
           const box = await this.locate(ctx, step, { timeout: step.ms || 20000 });
           if (!box) throw new Error('timed out waiting for element');
@@ -582,7 +557,7 @@ class Runner {
       case 'extract_text': {
         const box = await this.locate(ctx, step, { timeout: 8000 });
         if (!box) throw new Error('element not found');
-        const text = await frameCall(box.frame, 'extractText', { target: step.target, scope: ctx.scope });
+        const text = await frameCall(box.frame, 'extractText', { target: step.target, scope: ctx.scope, attr: step.attr || null });
         ctx.log('info', `Extracted ${step.name || 'text'}: ${String(text).slice(0, 80)}`, step.id);
         if (ctx.itemResult) ctx.itemResult[step.name || 'text'] = text; // per-item result column
         else if (ctx.rowResult) ctx.rowResult[step.name || 'text'] = text; // per-row result column
@@ -602,17 +577,89 @@ class Runner {
       case 'loop':
         return this.loop(ctx, step);
 
-      case 'ai':
-        return this.aiStep(ctx, step);
+      case 'hover': {
+        const box = await this.locate(ctx, step);
+        if (!box) throw new Error(`element not found: ${step.target?.text || step.target?.selectors?.[0]?.value || ''}`);
+        ctx.log('info', `Hover ${step.target?.text ? `"${step.target.text}"` : `<${box.tag}>`}`, step.id);
+        await this.human.moveTo(ctx.wc, box.x, box.y);
+        return this.human.wait(300, 600);
+      }
+
+      case 'back':
+        ctx.log('info', 'Back', step.id);
+        if (ctx.wc.navigationHistory.canGoBack()) ctx.wc.navigationHistory.goBack();
+        return this.settle(ctx, 400);
+
+      case 'flow':
+        return this.runSubflow(ctx, step);
 
       default:
         throw new Error(`unknown step type ${step.type}`);
     }
   }
 
+  // What was typed while recording: username in clear (step.sample), password via its
+  // encrypted reference (step.secret_ref).
+  async recordedValue(step) {
+    if (step.secret_ref) {
+      const r = await this.deps.api('GET', `/secrets/${step.secret_ref}`).catch(() => null);
+      return r && r.value ? r.value : '';
+    }
+    return step.sample != null ? String(step.sample) : '';
+  }
+
+  /**
+   * Value for a 'type' step. {{account.username}} / {{account.password}} come from the saved
+   * login of the account the flow runs as; when there is none (e.g. the Default profile), the
+   * value typed while recording is used. A 2FA code cannot be reused, so the run pauses for it.
+   */
+  async typedValue(ctx, step) {
+    const raw = step.value ?? '';
+    const m = raw.match(/\{\{\s*account\.(username|password|totp)\b/);
+    if (!m) return render(raw, ctx.vars);
+    const field = m[1];
+    const label = field === 'totp' ? '2FA code' : field;
+    if (step.use_recorded) {
+      const rec = await this.recordedValue(step);
+      if (rec) return rec;
+    }
+    const saved = ctx.vars.account && ctx.vars.account[field];
+    if (saved) return render(raw, ctx.vars);
+    if (field === 'totp') {
+      await this.waitForHuman(ctx, 'Enter the 2FA / verification code in the page, then press Continue (or save a 2FA secret for this account).', step.id);
+      return null;
+    }
+    const rec = await this.recordedValue(step);
+    if (rec) {
+      ctx.log('info', `No saved ${label} for this account: using the ${label} typed while recording`, step.id);
+      return rec;
+    }
+    throw new Error(`No ${label} to type: save a login for this account (Accounts), or record the ${label} again`);
+  }
+
+  // Username / password typed while recording this flow, for login steps without a saved login.
+  async recordedLogin(ctx) {
+    const out = {};
+    const walk = async (steps) => {
+      for (const st of steps || []) {
+        if (st.type === 'type' && /\{\{\s*account\.username/.test(st.value || '') && !out.username) out.username = await this.recordedValue(st);
+        if (st.type === 'type' && /\{\{\s*account\.password/.test(st.value || '') && !out.password) out.password = await this.recordedValue(st);
+        if (st.steps) await walk(st.steps);
+      }
+    };
+    await walk(ctx.recordedSteps);
+    return out;
+  }
+
   async login(ctx, step) {
-    const acc = ctx.vars.account || {};
-    if (!acc.username && !acc.password) throw new Error('No saved login for this account/site. Add one under Accounts.');
+    const acc = { ...(ctx.vars.account || {}) };
+    if (!acc.username || !acc.password) {
+      const rec = await this.recordedLogin(ctx);
+      if ((!acc.username && rec.username) || (!acc.password && rec.password)) ctx.log('info', 'No saved login for this account: using what was typed while recording', step.id);
+      acc.username = acc.username || rec.username;
+      acc.password = acc.password || rec.password;
+    }
+    if (!acc.username && !acc.password) throw new Error('No saved login for this account/site. Add one under Accounts, or record the login once.');
     const frame = ctx.wc.mainFrame;
     let map = {};
     if (step.value) { try { map = JSON.parse(step.value); } catch {} }
@@ -759,6 +806,51 @@ class Runner {
     if (failed && !ok) throw new Error('Every item failed');
   }
 
+  // A saved flow used as one step ("building block"): its steps run here, with the same
+  // account, data row, variables and tab.
+  async runSubflow(ctx, step) {
+    if (!step.value) throw new Error('choose the flow to run');
+    const depth = ctx.flowDepth || 0;
+    if (depth >= 5) throw new Error('flows call each other too deeply (more than 5 levels)');
+    const sub = await this.deps.api('GET', `/flows/${step.value}`).catch(() => null);
+    if (!sub) throw new Error('the flow used by this step no longer exists');
+    ctx.log('info', `Run flow "${sub.name}"`, step.id);
+    const outer = { recordedSteps: ctx.recordedSteps, flowDepth: depth };
+    ctx.flowDepth = depth + 1;
+    ctx.recordedSteps = [...(ctx.recordedSteps || []), ...(sub.steps || [])]; // its recorded login can be used too
+    try {
+      const first = (sub.steps || [])[0];
+      if (sub.start_url && !(first && first.type === 'goto')) await this.goto(ctx, sub.start_url);
+      await this.execSteps(ctx, sub.steps || []);
+    } finally {
+      ctx.flowDepth = outer.flowDepth;
+      ctx.recordedSteps = outer.recordedSteps;
+    }
+    ctx.log('info', `Flow "${sub.name}" done`, step.id);
+  }
+
+  /** Runs one step on a tab, for "Test this step" in the editor. */
+  async testStep({ tab, step, profileId = null, row = null }) {
+    let account = {};
+    if (profileId) account = await this.deps.api('GET', `/profiles/${profileId}/secrets`).catch(() => ({}));
+    const logs = [];
+    const ctx = {
+      wc: tab.view.webContents, tab, mode: 'exact', state: { stopped: false }, flowId: null, flowName: 'test', profileId, runId: `test-${Date.now()}`,
+      tabStack: [], recordedSteps: [step], vars: { ...builtinVars(), account, vars: {}, row: row || undefined },
+      log: (level, msg) => logs.push({ level, msg }),
+      output: (name, data) => logs.push({ level: 'info', msg: `→ ${name}: ${typeof data === 'string' ? data : JSON.stringify(data).slice(0, 300)}` }),
+    };
+    this.ctxByWc.set(ctx.wc, ctx);
+    try {
+      await this.exec(ctx, step);
+      return { ok: true, logs };
+    } catch (e) {
+      return { ok: false, error: e.message || String(e), logs };
+    } finally {
+      this.ctxByWc.delete(ctx.wc);
+    }
+  }
+
   resolvePath(ctx, p) {
     if (path.isAbsolute(p)) return p;
     // relative paths: next to the data file, else the user's Documents folder
@@ -805,61 +897,6 @@ class Runner {
     }
   }
 
-  async aiStep(ctx, step) {
-    const privateMode = !!(this.deps.privacy && this.deps.privacy());
-    // private mode: keep {{row.x}} placeholders in the instruction; real values are filled in locally when typing
-    const instruction = privateMode ? (step.instruction || step.tip || '') : render(step.instruction || step.tip || '', ctx.vars);
-    ctx.log('info', `AI: ${instruction}`, step.id);
-    const history = [];
-    const frame = ctx.wc.mainFrame;
-    for (let i = 0; i < (step.max_actions || 15); i++) {
-      this.checkStop(ctx);
-      const snap = await this.snapshot(ctx, true);
-      const safeVars = { ...ctx.vars, account: { username: ctx.vars.account?.username } };
-      const act = await this.deps.api('POST', '/ai/act', { instruction, snapshot: snap, history, variables: safeVars });
-      ctx.log('info', `  → ${act.action}${act.index >= 0 ? ` [${act.index}]` : ''}${act.value && act.action !== 'extract' ? ` "${act.value}"` : ''} · ${act.reason}`, step.id);
-      const el = snap.elements[act.index];
-      const desc = el ? `${el.tag} "${el.text || el.label || el.placeholder || ''}"` : '';
-      switch (act.action) {
-        case 'done': return;
-        case 'fail': throw new Error(`AI could not complete: ${act.reason}`);
-        case 'click': {
-          const r = await frameCall(frame, 'rectOfIndex', { index: act.index });
-          if (!r || !r.found) { history.push(`click [${act.index}] failed: element gone`); break; }
-          await this.clickBox(ctx, r);
-          break;
-        }
-        case 'type': {
-          const r = await frameCall(frame, 'rectOfIndex', { index: act.index });
-          if (!r || !r.found) { history.push(`type [${act.index}] failed`); break; }
-          await this.human.click(ctx.wc, r);
-          await frameCall(frame, 'focusIndex', { index: act.index });
-          await this.human.selectAllAndDelete(ctx.wc);
-          // let the AI reference saved secrets without ever seeing them
-          await this.human.type(ctx.wc, render(act.value, ctx.vars));
-          break;
-        }
-        case 'select': {
-          const t = await frameCall(frame, 'targetOfIndex', { index: act.index });
-          if (t) await frameCall(frame, 'setSelect', { target: t, value: act.value, label: act.value });
-          break;
-        }
-        case 'press': await this.human.key(ctx.wc, act.value || 'Enter'); await this.settle(ctx, 300); break;
-        case 'scroll': await this.human.scroll(ctx.wc, Number(act.value) || 600); break;
-        case 'goto': await this.goto(ctx, act.value); break;
-        case 'wait': await sleep(Math.min(Number(act.value) || 1500, 10000)); break;
-        case 'extract': {
-          let data = act.value;
-          try { data = JSON.parse(act.value); } catch {}
-          ctx.output(step.name || 'ai_extract', data);
-          break;
-        }
-        default: break;
-      }
-      history.push(`${act.action} ${desc}${act.value && act.action !== 'extract' ? ` = "${act.value}"` : ''}`);
-    }
-    throw new Error('AI step used too many actions');
-  }
 }
 
 module.exports = { Runner, render, lookup, truthy, rowCondition };

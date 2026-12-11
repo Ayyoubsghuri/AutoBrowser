@@ -42,7 +42,7 @@ export function StartPage({ onGo, flows, onOpenFlows, hasBackendError }: {
         ))}
         <button className="tile glass" onClick={() => onGo('https://example.com')}>
           <b>How it works</b>
-          <span>Open a site → press <b>Record</b> → click around → add tips → save.</span>
+          <span>Open a site → press <b>Record</b> → click around → save → run.</span>
         </button>
       </div>
     </div>

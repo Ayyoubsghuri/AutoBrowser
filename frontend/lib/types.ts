@@ -14,7 +14,7 @@ export type Target = {
 
 export type StepType =
   | 'goto' | 'click' | 'type' | 'select' | 'check' | 'press' | 'scroll' | 'wait'
-  | 'extract_table' | 'extract_text' | 'login' | 'loop' | 'if' | 'ai' | 'pause' | 'tab' | 'upload' | 'download';
+  | 'extract_table' | 'extract_text' | 'login' | 'loop' | 'if' | 'pause' | 'tab' | 'upload' | 'download' | 'hover' | 'back' | 'flow';
 
 export type Step = {
   id: string;
@@ -25,8 +25,12 @@ export type Step = {
   label?: string;
   key?: string;
   ms?: number;
+  /** your own note */
   tip?: string;
-  instruction?: string;
+  /** extract_text: read this attribute instead of the text (href, src, value…) */
+  attr?: string;
+  /** wait: until this text appears on the page */
+  text?: string;
   name?: string;
   optional?: boolean;
   secret?: boolean;
@@ -41,12 +45,15 @@ export type Step = {
   in_list?: { row_selector: string; index: number; count: number; inner: string; link: string | null; list_url: string };
   /** The click a for-each-item loop replaced (to undo the conversion). */
   origin_click?: Step;
+  /** typed while recording: encrypted value (passwords) kept in the local vault */
+  secret_ref?: string;
+  /** always type what was typed while recording, even if the account has a saved login */
+  use_recorded?: boolean;
   /** download steps: folder to save into (default Downloads/AutoBrowser/<flow name>) */
   folder?: string;
   condition?: Record<string, unknown>;
   steps?: Step[];
   ts?: number;
-  page_outline?: string; // masked HTML outline captured while recording
 };
 
 export type Flow = {
@@ -55,7 +62,6 @@ export type Flow = {
   start_url?: string | null;
   description?: string | null;
   steps: Step[];
-  compiled?: Compiled | null;
   data?: FlowData | null;
   created: number;
   updated: number;
@@ -86,37 +92,14 @@ export type Run = {
   started: number; finished: number | null; dataset_id?: string | null;
 };
 
-export type ProviderInfo = { has_key: boolean; model: string; base_url?: string };
 export type Settings = {
-  provider: 'anthropic' | 'openai' | 'nvidia';
-  has_api_key: boolean; // for the active provider
-  model: string;
-  providers: Record<'anthropic' | 'openai' | 'nvidia', ProviderInfo>;
   human_speed: number;
   stealth: boolean;
-  privacy_mode: boolean; // AI reads page code, never page data
   default_engine?: Engine;
 };
 
-export type RunMode = 'exact' | 'assist' | 'compiled';
+export type RunMode = 'exact';
 
-export type Suggestion = { title: string; detail: string; instruction: string };
-export type OutputKind = 'data' | 'action' | 'both';
-
-export type Compiled = {
-  private?: boolean;
-  goal?: string | null;
-  summary: string;
-  understanding?: string;
-  matches_goal?: boolean;
-  gaps?: string[];
-  suggestions?: Suggestion[];
-  output_kind?: OutputKind;
-  output_fields?: { name: string; description: string }[];
-  variables: string[];
-  warnings: string[];
-  steps: Step[];
-};
 
 export type Dataset = {
   id: string;

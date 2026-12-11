@@ -4,7 +4,6 @@ import json
 
 import openpyxl
 
-from app import ai
 
 
 def b64(data: bytes) -> str:
@@ -84,7 +83,7 @@ def test_join_filter_and_flow_rows(client):
     assert r["total"] == 2 and len(r["rows"]) == 1 and r["rows"][0]["Name"] == "Cy Diaz" and r["rows"][0]["x"]["city"] == "Fes"
 
 
-def test_pdf_rules_and_private_suggestions(client, monkeypatch):
+def test_pdf_rules(client):
     d = upload(client, "a.pdf", make_pdf(["Application form", "Applicant: Ana Lima", "File number: 88231"]))
     assert d["kind"] == "pdf" and d["columns"] == ["_file", "file_path"]
     d = upload(client, "b.pdf", make_pdf(["Application form", "Applicant: Bo Chen", "File number: 99412"]), dataset_id=d["id"])
@@ -97,38 +96,6 @@ def test_pdf_rules_and_private_suggestions(client, monkeypatch):
     from pathlib import Path
     assert Path(row["file_path"]).is_file() and Path(row["file_path"]).read_bytes().startswith(b"%PDF")  # kept for uploads
 
-    client.put("/settings", json={"anthropic_api_key": "sk-test"})  # private mode is on by default
-    seen = {}
-
-    def fake(system, content, schema, effort, max_tokens=16000):
-        seen["text"] = content[0]["text"]
-        return {"rules": [{"name": "applicant", "kind": "after_label", "pattern": "Applicant"}], "notes": ""}
-
-    monkeypatch.setattr(ai, "_call_json", fake)
-    out = client.post(f"/datasets/{d['id']}/suggest-rules", json={"fields": ["applicant"]}).json()
-    assert out["private"] is True and out["rules"][0]["pattern"] == "Applicant"
-    assert "Application form" in seen["text"] and "Applicant:" in seen["text"]  # shared labels readable
-    for secret in ("Ana", "Lima", "88231", "Chen", "99412"):
-        assert secret not in seen["text"]
-    # whole-document AI extraction is blocked in private mode with a cloud provider
-    r = client.post(f"/datasets/{d['id']}/ai-extract", json={"fields": ["applicant"]})
-    assert r.status_code == 403 and "local model" in r.json()["detail"]
-
-
-def test_ai_extract_with_local_model(client, monkeypatch):
-    d = upload(client, "a.pdf", make_pdf(["Applicant: Ana Lima"]))
-    client.put("/settings", json={"provider": "openai", "openai_api_key": "x", "openai_base_url": "http://localhost:11434/v1"})
-    monkeypatch.setattr(ai, "_call_json", lambda *a, **k: {"applicant": "Ana Lima"})
-    d = client.post(f"/datasets/{d['id']}/ai-extract", json={"fields": ["applicant"]}).json()
-    assert d["rows"][0]["applicant"] == "Ana Lima"
-
-
-def test_build_prompt_knows_the_data_but_masks_it(client, monkeypatch):
-    main = upload(client, "people.xlsx", make_xlsx({"People": PEOPLE}))
-    flow = client.post("/flows", json={"name": "Fill", "steps": [{"id": "s1", "type": "type", "value": "{{row.Name}}"}],
-                                       "data": {"dataset_id": main["id"], "start_step_id": "s1"}}).json()
-    text = client.post(f"/flows/{flow['id']}/ai-preview", json={"goal": "fill the form for each person"}).json()["text"]
-    assert '"Case ID"' in text and "start_step_id" in text and "Ana" not in text and "Xxx Xxxx" in text
 
 
 def test_results_xlsx(client):
