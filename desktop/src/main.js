@@ -427,12 +427,15 @@ ipcMain.on('rec:step', (e, step) => {
   if (!t || e.sender !== t.view.webContents) return;
   const frame = e.senderFrame;
   if (frame && frame !== t.view.webContents.mainFrame && step.target) step.target.frame = frame.url;
+  // a picked element goes to the UI before the mode switches back, so the waiting pick gets it
+  if (step.type === 'picked') sendUI('rec:step', step);
   if (recording.mode.startsWith('pick-') && step.type !== 'notice') {
     // one pick per click, then go back to normal recording
     recording.mode = 'record';
     broadcastMode(recording.tabId, 'record');
     sendUI('rec:state', { recording: true, tabId: recording.tabId, mode: 'record' });
   }
+  if (step.type === 'picked') return;
   const raw = step.raw_value;
   delete step.raw_value; // never let the typed password reach the UI, the draft or a flow
   recQueue = recQueue.then(async () => {

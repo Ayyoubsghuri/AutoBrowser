@@ -65,6 +65,7 @@ export default function Shell() {
   const [recData, setRecData] = useState<RecData>(null);
   const recRowRef = useRef<Record<string, unknown> | null>(null);
   const pickRef = useRef<((p: Picked | null) => void) | null>(null);
+  const pickArmedRef = useRef(false);
   const [insertAt, setInsertAtState] = useState<number | null>(null);
   const insertAtRef = useRef<number | null>(null);
   const setInsertAt = (i: number | null) => { insertAtRef.current = i; setInsertAtState(i); };
@@ -108,7 +109,10 @@ export default function Shell() {
       b.on('tabs:error', ({ desc, url }) => toast(`Could not load ${url}: ${desc}`, true)),
       b.on('rec:state', (s) => {
         setRec(s);
-        if (pickRef.current && (!s.recording || (s.mode && s.mode !== 'pick-element'))) { const cb = pickRef.current; pickRef.current = null; cb(null); }
+        // a pick is cancelled when the mode moves away from it (Escape, another tool, recording stopped),
+        // not by the "recording started" event that arrives just before the pick mode is on
+        if (s.mode === 'pick-element') pickArmedRef.current = true;
+        else if (pickRef.current && (!s.recording || (s.mode && pickArmedRef.current))) { const cb = pickRef.current; pickRef.current = null; pickArmedRef.current = false; cb(null); }
         if (s.recording && s.url !== undefined) {
           // fresh recording: start with the page we're on
           setSteps((cur) => (cur.length || !s.url ? cur : [{ id: uid(), type: 'goto', url: s.url, ts: Date.now() }]));
@@ -117,7 +121,7 @@ export default function Shell() {
       b.on('rec:step', (step: Step & { type: string; message?: string }) => {
         if ((step as any).type === 'notice') { toast((step as any).message); return; }
         if ((step as any).type === 'picked') {
-          const cb = pickRef.current; pickRef.current = null;
+          const cb = pickRef.current; pickRef.current = null; pickArmedRef.current = false;
           if (cb) cb({ target: step.target!, in_list: step.in_list, text: (step as any).text });
           return;
         }
@@ -211,6 +215,7 @@ export default function Shell() {
       if (!activeTab || !activeTab.url) { toast('Open the page first, then pick the element on it', true); return null; }
       if (!rec.recording) await b.recorder.start(activeTab.id);
       if (pickRef.current) pickRef.current(null);
+      pickArmedRef.current = false;
       const p = new Promise<Picked | null>((resolve) => { pickRef.current = resolve; });
       await b.recorder.setMode('pick-element');
       toast('Click the element on the page');
